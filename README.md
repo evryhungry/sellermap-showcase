@@ -1,6 +1,6 @@
 # sellermap-showcase
 
-셀러맵(프로필 링크 하나로 스토어를 열고 인스타그램 DM 자동화로 판매하는 E-Commerce SaaS) 백엔드에서 결제·구독과 API 인가를 맡으며 내린 판단 세 가지를, 혼자서 빌드되고 테스트되는 작은 프로젝트로 다시 구성한 저장소입니다.
+셀러맵(프로필 링크 하나로 스토어를 열고 인스타그램 DM 자동화로 판매하는 E-Commerce SaaS) 백엔드에서 결제·구독, API 인가, DM 통계를 맡으며 내린 판단 네 가지를, 혼자서 빌드되고 테스트되는 작은 프로젝트로 다시 구성한 저장소입니다.
 
 운영 저장소의 사본이 아닙니다. 판단이 담긴 부분만 남기고 주변은 최소한의 대역으로 바꿨습니다.
 
@@ -8,7 +8,21 @@
 ./gradlew test
 ```
 
-JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 148개 테스트가 돕니다.
+JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 159개 테스트가 돕니다.
+
+## 읽는 순서
+
+코드를 처음 보신다면 **5분** 표시 세 줄부터 보시면 됩니다. 각 판단의 배경은 아래 절에 있습니다.
+
+| 판단 | 볼 곳 | 여기서 볼 점 | 증명하는 테스트 |
+|---|---|---|---|
+| **5분** 카드 사유가 확정될 때만 강등 | [RenewalDeclineClassifier L95–118](src/main/java/sellermap/showcase/renewal/RenewalDeclineClassifier.java#L95-L118) | 모르는 문구와 빈 값은 false, 곧 격리. 가맹점 사유를 카드 문구보다 먼저 거른다(L107) | [RenewalIdempotencyIntegrationTest L114](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L114-L115) |
+| **5분** 강등은 두 길뿐, 나머지는 격리 | [SubscriptionRenewalService L32–50](src/main/java/sellermap/showcase/renewal/SubscriptionRenewalService.java#L32-L50) | 성공과 카드 사유 강등 외 실패는 모두 예외로 던진다(L48). 응답을 잃은 결제는 조회부터 | [RenewalIdempotencyIntegrationTest L96](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L96-L97) |
+| 같은 만료일은 한 번만 청구 | [SubscriptionOrders L50–76](src/main/java/sellermap/showcase/renewal/SubscriptionOrders.java#L50-L76) | 독립 트랜잭션과 사용자 행 잠금 안에서 renewal_{사용자}_{만료일}이 PAID인지 확인(L62–66) | [RenewalIdempotencyIntegrationTest L70](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L70-L71) |
+| 연속 격리 5건이면 멈춘다 | [SubscriptionRenewalBatch L83–123](src/main/java/sellermap/showcase/renewal/SubscriptionRenewalBatch.java#L83-L123) | 한 사용자의 예외는 격리. 빌링키 없음과 반복 격리는 서킷에 세지 않는다(L100–107) | [SubscriptionRenewalBatchTest L115](src/test/java/sellermap/showcase/renewal/SubscriptionRenewalBatchTest.java#L115-L116) |
+| **5분** 지급은 한 번만 | [IapLedger L43–79](src/main/java/sellermap/showcase/iap/IapLedger.java#L43-L79) | 사용자 행 잠금 뒤 거래 행 상태로 판정. 먼저 온 쪽만 GRANTED, 나중 쪽은 ALREADY_GRANTED | [IapLedgerIntegrationTest L64](src/test/java/sellermap/showcase/iap/IapLedgerIntegrationTest.java#L64-L65) |
+| 막기 전에 먼저 본다 | [ApiGradeRegistry L139–172](src/main/java/sellermap/showcase/guard/ApiGradeRegistry.java#L139-L172)<br>[AuthGuardInterceptor L114–130](src/main/java/sellermap/showcase/guard/AuthGuardInterceptor.java#L114-L130) | 위반은 항상 기록하고 막을지는 그룹별 모드가 정한다. 선언이 없으면 골든 테스트가 깬다 | [EndpointClassificationTest L41](src/test/java/sellermap/showcase/guard/EndpointClassificationTest.java#L41-L42) |
+| 통계는 조회가 아니라 저장값을 고친다 | [MongoDateWriter L24–26](src/main/java/sellermap/showcase/dmstats/MongoDateWriter.java#L24-L26)<br>[DmEventTimeBackfill L20–22](src/main/java/sellermap/showcase/dmstats/DmEventTimeBackfill.java#L20-L22) | 시간대 없는 KST 값의 저장 시점은 JVM 기본 시간대가 정한다. 9시간 보정값이 KST JVM 저장값과 같다 | [DmDailyStatsTimeZoneTest L66](src/test/java/sellermap/showcase/dmstats/DmDailyStatsTimeZoneTest.java#L66-L69) |
 
 ## 1. 모르는 실패는 강등하지 않고 격리한다
 
@@ -59,3 +73,24 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 148개 테
 `sellermap.showcase.sample`의 컨트롤러와 토큰 해석기는 가드를 돌려 보기 위한 예시입니다.
 
 테스트: `EndpointClassificationTest`(3), `ApiGradeRegistryAuditTest`(5), `AuthGuardObserveModeTest`(4), `AuthGuardEnforceModeTest`(8).
+
+## 4. 통계는 조회가 아니라 저장값을 고친다
+
+`sellermap.showcase.dmstats`
+
+셀러 문의로 DM 발송·버튼 클릭 통계가 실제보다 하루 뒤 날짜로 집계되는 것을 확인했습니다. 일별 집계 쿼리는 저장된 시점을 KST 날짜로 바꿔 셉니다. 문제는 쿼리가 아니라 저장값이었습니다.
+
+- 이벤트 시각은 시간대 정보가 없는 KST 시각(`LocalDateTime`)으로 만듭니다.
+- MongoDB Date에는 시간대 칸이 없고, Spring은 이 값을 JVM 기본 시간대 기준으로 시점에 바꿔 씁니다.
+- UTC로 돌던 서버는 KST 15:00을 `15:00Z`로 저장했고, 조회할 때 KST 변환이 한 번 더 걸려 KST 15시 이후 이벤트가 다음 날로 넘어갔습니다.
+
+조회 쪽에서 9시간을 빼는 길도 있었지만, 그러면 저장값은 틀린 채로 남고 이 컬렉션을 읽는 모든 쿼리가 보정 규칙을 알아야 합니다. 그래서 필드 타입과 쿼리는 두고 저장할 때의 변환 기준을 KST로 고정했고(`JvmTimeZone.pinToKst`), 수정 전에 쌓인 문서는 9시간을 빼서 실제 시점으로 되돌렸습니다.
+
+| 파일 | 역할 |
+|---|---|
+| `MongoDateWriter` | Spring Data MongoDB의 `LocalDateTime` → Date 변환 대역. 변환 기준을 인자로 받아 두 경우를 비교 |
+| `DmDailyStats` | 운영 쿼리의 그룹 키(`$dateToString`, `timezone: 'Asia/Seoul'`)를 옮긴 일별 집계 |
+| `JvmTimeZone` | 수정. 애플리케이션 시작 전에 JVM 기본 시간대를 KST로 고정 |
+| `DmEventTimeBackfill` | 보정 규칙. UTC JVM이 쓴 값에서 9시간을 빼면 KST JVM이 썼을 값과 같다 |
+
+테스트: `DmDailyStatsTimeZoneTest`(11, 14:59와 15:00 경계, 보정 전후 일별 집계 포함).
