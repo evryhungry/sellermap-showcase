@@ -1,6 +1,6 @@
 # sellermap-showcase
 
-셀러맵(프로필 링크 하나로 스토어를 열고 인스타그램 DM 자동화로 판매하는 E-Commerce SaaS) 백엔드에서 결제·구독, API 인가, DM 통계를 맡으며 내린 판단 네 가지를, 혼자서 빌드되고 테스트되는 작은 프로젝트로 다시 구성한 저장소입니다.
+셀러맵(프로필 링크 하나로 스토어를 열고 인스타그램 DM 자동화로 판매하는 E-Commerce SaaS) 백엔드에서 정기결제, DM 통계, 인앱결제, API 인가를 맡으며 내린 판단 네 가지를, 혼자서 빌드되고 테스트되는 작은 프로젝트로 다시 구성한 저장소입니다.
 
 운영 저장소의 사본이 아닙니다. 판단이 담긴 부분만 남기고 주변은 최소한의 대역으로 바꿨습니다.
 
@@ -8,7 +8,7 @@
 ./gradlew test
 ```
 
-JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 159개 테스트가 돕니다.
+JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 171개 테스트가 돕니다.
 
 ## 읽는 순서
 
@@ -20,9 +20,10 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 159개 테
 | **5분** 강등은 두 길뿐, 나머지는 격리 | [SubscriptionRenewalService L32–50](src/main/java/sellermap/showcase/renewal/SubscriptionRenewalService.java#L32-L50) | 성공과 카드 사유 강등 외 실패는 모두 예외로 던진다(L48). 응답을 잃은 결제는 조회부터 | [RenewalIdempotencyIntegrationTest L96](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L96-L97) |
 | 같은 만료일은 한 번만 청구 | [SubscriptionOrders L50–76](src/main/java/sellermap/showcase/renewal/SubscriptionOrders.java#L50-L76) | 독립 트랜잭션과 사용자 행 잠금 안에서 renewal_{사용자}_{만료일}이 PAID인지 확인(L62–66) | [RenewalIdempotencyIntegrationTest L70](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L70-L71) |
 | 연속 격리 5건이면 멈춘다 | [SubscriptionRenewalBatch L83–123](src/main/java/sellermap/showcase/renewal/SubscriptionRenewalBatch.java#L83-L123) | 한 사용자의 예외는 격리. 빌링키 없음과 반복 격리는 서킷에 세지 않는다(L100–107) | [SubscriptionRenewalBatchTest L115](src/test/java/sellermap/showcase/renewal/SubscriptionRenewalBatchTest.java#L115-L116) |
-| **5분** 지급은 한 번만 | [IapLedger L43–79](src/main/java/sellermap/showcase/iap/IapLedger.java#L43-L79) | 사용자 행 잠금 뒤 거래 행 상태로 판정. 먼저 온 쪽만 GRANTED, 나중 쪽은 ALREADY_GRANTED | [IapLedgerIntegrationTest L64](src/test/java/sellermap/showcase/iap/IapLedgerIntegrationTest.java#L64-L65) |
-| 막기 전에 먼저 본다 | [ApiGradeRegistry L139–172](src/main/java/sellermap/showcase/guard/ApiGradeRegistry.java#L139-L172)<br>[AuthGuardInterceptor L114–130](src/main/java/sellermap/showcase/guard/AuthGuardInterceptor.java#L114-L130) | 위반은 항상 기록하고 막을지는 그룹별 모드가 정한다. 선언이 없으면 골든 테스트가 깬다 | [EndpointClassificationTest L41](src/test/java/sellermap/showcase/guard/EndpointClassificationTest.java#L41-L42) |
 | 통계는 조회가 아니라 저장값을 고친다 | [MongoDateWriter L24–26](src/main/java/sellermap/showcase/dmstats/MongoDateWriter.java#L24-L26)<br>[DmEventTimeBackfill L20–22](src/main/java/sellermap/showcase/dmstats/DmEventTimeBackfill.java#L20-L22) | 시간대 없는 KST 값의 저장 시점은 JVM 기본 시간대가 정한다. 9시간 보정값이 KST JVM 저장값과 같다 | [DmDailyStatsTimeZoneTest L66](src/test/java/sellermap/showcase/dmstats/DmDailyStatsTimeZoneTest.java#L66-L69) |
+| **5분** 지급은 한 번만 | [IapLedger L43–79](src/main/java/sellermap/showcase/iap/IapLedger.java#L43-L79) | 사용자 행 잠금 뒤 거래 행 상태로 판정. 먼저 온 쪽만 GRANTED, 나중 쪽은 ALREADY_GRANTED | [IapLedgerIntegrationTest L64](src/test/java/sellermap/showcase/iap/IapLedgerIntegrationTest.java#L64-L65) |
+| 스토어 구독 중 웹 구독 차단 | [StoreSubscriptionGuard L24–39](src/main/java/sellermap/showcase/iap/StoreSubscriptionGuard.java#L24-L39) | 권한 있음은 활성, 권한이 끝나도 스토어 재시도 중이면 막는다. 종료 시각이 지나면 알림이 없어도 풀린다 | [StoreSubscriptionGuardTest L65](src/test/java/sellermap/showcase/iap/StoreSubscriptionGuardTest.java#L65-L68) |
+| 막기 전에 먼저 본다 | [ApiGradeRegistry L139–172](src/main/java/sellermap/showcase/guard/ApiGradeRegistry.java#L139-L172)<br>[AuthGuardInterceptor L114–130](src/main/java/sellermap/showcase/guard/AuthGuardInterceptor.java#L114-L130) | 위반은 항상 기록하고 막을지는 그룹별 모드가 정한다. 선언이 없으면 골든 테스트가 깬다 | [EndpointClassificationTest L41](src/test/java/sellermap/showcase/guard/EndpointClassificationTest.java#L41-L42) |
 
 ## 1. 모르는 실패는 강등하지 않고 격리한다
 
@@ -48,33 +49,7 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 159개 테
 
 테스트: `RenewalDeclineClassifierTest`(97), `SubscriptionRenewalBatchTest`(14), `RenewalIdempotencyIntegrationTest`(9, 두 실행이 겹치는 경우와 응답을 잃은 결제 포함).
 
-## 2. 어느 쪽이 먼저 와도 지급은 한 번
-
-`sellermap.showcase.iap`
-
-인앱 결제는 앱이 보낸 구매 응답과 스토어가 보낸 서버 알림이 같은 거래를 서로 다른 시점에 들고 옵니다. 순서는 보장되지 않고 둘 다 재전송됩니다.
-
-`IapLedger.apply`는 두 경로가 함께 쓰는 유일한 입구입니다. 사용자 행을 잠그고, 거래 행을 유니크 키로 찾거나 만들고, 그 행의 상태로 판정합니다. 먼저 온 쪽이 `PENDING → GRANTED`로 지급하고, 나중 온 쪽은 `ALREADY_GRANTED`를 받습니다. 다시 온 거래는 구독을 스토어의 현재 만료일로 맞출 뿐 기간을 더하지 않습니다.
-
-테스트: `IapLedgerIntegrationTest`(8, 동시 도착 6건 중 지급 1건 포함).
-
-## 3. 막기 전에 먼저 본다
-
-`sellermap.showcase.guard`
-
-전수 조사에서 요청의 `userId`만 바꾸면 남의 데이터에 닿는 구조(IDOR)를 찾았습니다. 한 번에 막으면 클라이언트가 깨질 수 있어 순서를 나눴습니다.
-
-1. **선언 강제.** 모든 핸들러가 `@AuthOwner` · `@AuthRequired` · `@PublicApi` · `@InternalApi` 중 하나를 답니다. `ApiGradeRegistry`가 기동 시 전체를 읽고, 선언이 없으면 미분류로 남깁니다.
-2. **관찰.** `AuthGuardInterceptor`는 위반을 항상 기록하되 OBSERVE 모드에서는 막지 않습니다.
-3. **차단.** 그룹별 설정 한 줄(`auth.enforcement.mode.PAYMENT=ENFORCE`)로 옮깁니다. 설정이 없거나 읽을 수 없으면 OBSERVE입니다.
-
-`EndpointClassificationTest`는 런타임 핸들러 목록으로 분류표를 생성해 [골든 파일](src/test/resources/golden/endpoint-classification.md)과 비교합니다. 새 엔드포인트가 선언 없이 들어오면 여기서 테스트가 깨집니다.
-
-`sellermap.showcase.sample`의 컨트롤러와 토큰 해석기는 가드를 돌려 보기 위한 예시입니다.
-
-테스트: `EndpointClassificationTest`(3), `ApiGradeRegistryAuditTest`(5), `AuthGuardObserveModeTest`(4), `AuthGuardEnforceModeTest`(8).
-
-## 4. 통계는 조회가 아니라 저장값을 고친다
+## 2. 통계는 조회가 아니라 저장값을 고친다
 
 `sellermap.showcase.dmstats`
 
@@ -94,3 +69,47 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 159개 테
 | `DmEventTimeBackfill` | 보정 규칙. UTC JVM이 쓴 값에서 9시간을 빼면 KST JVM이 썼을 값과 같다 |
 
 테스트: `DmDailyStatsTimeZoneTest`(11, 14:59와 15:00 경계, 보정 전후 일별 집계 포함).
+
+## 3. 어느 쪽이 먼저 와도 지급은 한 번 (출시 전)
+
+`sellermap.showcase.iap`
+
+앱 출시 전이라 실결제로는 검증하지 못했습니다. 근거는 샌드박스와 아래 통합 · 단위 테스트까지입니다.
+
+인앱 결제는 앱이 보낸 구매 응답과 스토어가 보낸 서버 알림이 같은 거래를 서로 다른 시점에 들고 옵니다. 순서는 보장되지 않고 둘 다 재전송됩니다.
+
+`IapLedger.apply`는 두 경로가 함께 쓰는 유일한 입구입니다. 사용자 행을 잠그고, 거래 행을 유니크 키로 찾거나 만들고, 그 행의 상태로 판정합니다. 먼저 온 쪽이 `PENDING → GRANTED`로 지급하고, 나중 온 쪽은 `ALREADY_GRANTED`를 받습니다. 다시 온 거래는 구독을 스토어의 현재 만료일로 맞출 뿐 기간을 더하지 않습니다. 환불 · 회수된 거래는 `REVOKED`로 닫습니다.
+
+웹 결제와 같은 구독 칸을 쓰므로, 스토어 구독이 있는 동안 웹 구독이 시작되면 같은 기간을 두 곳에서 청구하게 됩니다. `StoreSubscriptionGuard.webStartBlock`이 웹 경로의 유일한 판정입니다.
+
+- 스토어 구독이 지금 권한을 쥐고 있다(자동갱신을 끈 구독도 만료 전까지 포함) → 막음
+- 권한은 끝났지만 스토어가 결제를 재시도하는 중이다 → 막음. 재시도가 성공하는 순간 이중 청구가 되기 때문
+- 스토어 구독 행이 없어도 앱 구매가 끝나지 않았다(결제 시트 · 서버 검증 전 창) → 막음
+- 만료 · 회수 · 재시도 기한이 지났다 → 허용. 만료 알림이 누락돼도 기록된 종료 시각이 지나면 풀린다
+
+| 파일 | 역할 |
+|---|---|
+| `IapLedger` | 두 경로의 유일한 입구. 먼저 온 쪽만 지급, 회수는 REVOKED |
+| `IapPurchaseFact` | 스토어 API로 다시 확인한 거래 사실. 결제 보류 · 샌드박스 · 모르는 상품을 판정 |
+| `StoreLineage` | 스토어 구독 하나의 요약. 권한 있음과 재시도 중을 시각으로 판정 |
+| `StoreSubscriptionGuard` | 웹 구독 시작을 막는 사유. 웹 코드는 이 판정만 부른다 |
+
+여기 옮기지 않은 것: App Store Server API · Google Play API 호출, 스토어 알림 수신(Outbox에 먼저 쓰고 처리 뒤 ack, Google 알림의 Pub/Sub OIDC 토큰 검증), Google 정기 대조. 운영 저장소에 있고, 이 저장소는 그 결과로 만들어진 사실을 판정하는 부분만 담았습니다.
+
+테스트: `IapLedgerIntegrationTest`(8, 동시 도착 6건 중 지급 1건 포함), `StoreSubscriptionGuardTest`(12, 만료 알림 누락 · 재시도 기한 경계 포함).
+
+## 4. 막기 전에 먼저 본다
+
+`sellermap.showcase.guard`
+
+전수 조사에서 요청의 `userId`만 바꾸면 남의 데이터에 닿는 구조(IDOR)를 찾았습니다. 한 번에 막으면 클라이언트가 깨질 수 있어 순서를 나눴습니다.
+
+1. **선언 강제.** 모든 핸들러가 `@AuthOwner` · `@AuthRequired` · `@PublicApi` · `@InternalApi` 중 하나를 답니다. `ApiGradeRegistry`가 기동 시 전체를 읽고, 선언이 없으면 미분류로 남깁니다.
+2. **관찰.** `AuthGuardInterceptor`는 위반을 항상 기록하되 OBSERVE 모드에서는 막지 않습니다.
+3. **차단.** 그룹별 설정 한 줄(`auth.enforcement.mode.PAYMENT=ENFORCE`)로 옮깁니다. 설정이 없거나 읽을 수 없으면 OBSERVE입니다.
+
+`EndpointClassificationTest`는 런타임 핸들러 목록으로 분류표를 생성해 [골든 파일](src/test/resources/golden/endpoint-classification.md)과 비교합니다. 새 엔드포인트가 선언 없이 들어오면 여기서 테스트가 깨집니다.
+
+`sellermap.showcase.sample`의 컨트롤러와 토큰 해석기는 가드를 돌려 보기 위한 예시입니다.
+
+테스트: `EndpointClassificationTest`(3), `ApiGradeRegistryAuditTest`(5), `AuthGuardObserveModeTest`(4), `AuthGuardEnforceModeTest`(8).
