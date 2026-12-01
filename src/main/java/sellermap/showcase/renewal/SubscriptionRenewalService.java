@@ -2,85 +2,108 @@ package sellermap.showcase.renewal;
 
 import org.springframework.stereotype.Service;
 import sellermap.showcase.renewal.BillingGateway.ChargeResult;
+import sellermap.showcase.renewal.BillingGateway.PaymentLookup;
 import sellermap.showcase.renewal.RenewalIsolatedException.Reason;
 import sellermap.showcase.renewal.SubscriptionOrders.RenewalReservation;
-
-import java.util.Optional;
-import java.util.Set;
+import sellermap.showcase.renewal.SubscriptionPostings.Posted;
 
 /**
- * 사용자 한 명의 갱신. 강등은 자동갱신 꺼짐과 카드 사유가 확정된 거절 두 길뿐이고 정상 반환으로 알린다.
+ * 사용자 한 명의 갱신. 주문 예약 → 청구권 → 청구 → 거절 처리 → 확정 순서로 원장을 거친다.
+ * 강등은 자동갱신 꺼짐과 카드 사유가 확정된 거절 두 길뿐이고 정상 반환으로 알린다.
  * 그 밖의 모든 실패는 {@link RenewalIsolatedException}으로 던져 구독을 건드리지 않는다.
  */
 @Service
 public class SubscriptionRenewalService {
 
-    private static final String PG_PROVIDER = "PG_PROVIDER";
-    private static final Set<String> INVALID_REQUEST_TYPES = Set.of(
-            "INVALID_REQUEST", "DISCOUNT_AMOUNT_EXCEEDS_TOTAL_AMOUNT", "SUM_OF_PARTS_EXCEEDS_TOTAL_AMOUNT");
-    private static final Set<String> BILLING_KEY_GONE_TYPES = Set.of(
-            "BILLING_KEY_NOT_FOUND", "BILLING_KEY_ALREADY_DELETED");
+    private static final String TIMEOUT = "TIMEOUT";
 
-    private final SubscriptionOrders orders;
+    private final SubscriptionOrders ledger;
+    private final SubscriptionPostings postings;
+    private final PaymentFinalizer finalizer;
     private final BillingGateway gateway;
 
-    public SubscriptionRenewalService(SubscriptionOrders orders, BillingGateway gateway) {
-        this.orders = orders;
+    public SubscriptionRenewalService(SubscriptionOrders ledger, SubscriptionPostings postings,
+                                      PaymentFinalizer finalizer, BillingGateway gateway) {
+        this.ledger = ledger;
+        this.postings = postings;
+        this.finalizer = finalizer;
         this.gateway = gateway;
     }
 
-    public RenewalOutcome renewSubscriptionWithOutcome(Long userId) {
-        RenewalReservation reserved = orders.reserveRenewal(userId);
+    public RenewalOutcome renewSubscriptionWithOutcome(Long owner) {
+        RenewalReservation reserved = ledger.reserveRenewal(owner);
         if (reserved.result() != null) {
             return RenewalOutcome.of(reserved.result());
         }
+        String payment = reserved.order().getPaymentId();
 
-        ChargeResult charged = reserved.resumed() ? resume(reserved) : charge(reserved);
-        if (charged.paid()) {
-            RenewalResult result = orders.finalizePaid(userId, reserved.paymentId());
-            return new RenewalOutcome(result, reserved.paymentId(), reserved.amount());
+        // 어제 보냈는데 결과를 모르는 주문은, 대행사가 이 결제 ID를 모른다고 확인될 때만 다시 보낸다.
+        var retry = ledger.renewalRetryProbe(owner, payment);
+        if (retry != null && confirmedMissing(payment)) {
+            ledger.allowMissingRenewalRetry(owner, retry);
         }
-        if (PG_PROVIDER.equals(charged.errorType())
-                && RenewalDeclineClassifier.isCardDecline(charged.pgCode(), charged.pgMessage())) {
-            RenewalResult result = orders.downgradeForCardDecline(userId, reserved.paymentId(), charged.pgMessage());
-            return new RenewalOutcome(result, reserved.paymentId(), null);
+
+        ChargeResult response = null;
+        if (ledger.claim(owner, payment)) {
+            SubscriptionIntent i = ledger.snapshot(reserved.order().getId());
+            response = charge(payment, i.getBillingKey(), reserved.order().getAmount());
+            if (!response.paid() && SubscriptionPostings.PG_PROVIDER.equals(response.errorType())) {
+                if (postings.declineOrIsolate(owner, payment, response)) {
+                    return new RenewalOutcome(RenewalResult.DOWNGRADED_PAYMENT_FAILED, payment, null);
+                }
+                throw isolated(response, Reason.NON_CARD_PG_DECLINE);
+            }
         }
-        throw new RenewalIsolatedException(reasonOf(charged.errorType()), charged.errorType(),
-                charged.httpStatus(), charged.pgCode(), charged.pgMessage());
+
+        // 청구 응답이 성공이어도 확정은 조회로 한다. 청구권을 못 받은 실행도 여기서 같은 주문을 확정한다.
+        Posted completed = finalizer.finalizeSubscription(owner, payment);
+        if (completed.order().isFinalized()) {
+            return completed.fresh()
+                    ? new RenewalOutcome(RenewalResult.RENEWED, payment, completed.order().getAmount())
+                    : RenewalOutcome.of(RenewalResult.SKIPPED_IDEMPOTENT);
+        }
+        throw isolated(response, response != null && TIMEOUT.equals(response.errorType())
+                ? (SubscriptionPostings.PG_LOOKUP_UNAVAILABLE.equals(completed.order().getVerificationCode())
+                        ? Reason.TIMEOUT_PROBE_FAILED
+                        : Reason.TIMEOUT_UNPAID)
+                : isolationReason(response == null ? null : response.errorType()));
     }
 
-    /** 앞선 실행이 응답을 못 받고 끝난 주문. 이미 결제됐으면 다시 청구하지 않고 확정만 한다. */
-    private ChargeResult resume(RenewalReservation reserved) {
-        Optional<ChargeResult> known;
+    /** 응답을 받지 못한 청구는 TIMEOUT으로 태깅한다. 운영에서는 PortOne 클라이언트가 이 태깅을 한다. */
+    private ChargeResult charge(String payment, String billingKey, long amount) {
         try {
-            known = gateway.find(reserved.paymentId());
+            return gateway.charge(payment, billingKey, amount);
         } catch (RuntimeException e) {
-            throw new RenewalIsolatedException(Reason.TIMEOUT_UNKNOWN, "TIMEOUT", null, null, null);
+            return ChargeResult.failed(TIMEOUT, null, null, null);
         }
-        if (known.isPresent() && known.get().paid()) {
-            return known.get();
-        }
-        return charge(reserved);
     }
 
-    private ChargeResult charge(RenewalReservation reserved) {
+    private boolean confirmedMissing(String payment) {
         try {
-            return gateway.charge(reserved.paymentId(), reserved.billingKey(), reserved.amount());
+            return gateway.lookup(payment) == PaymentLookup.NOT_FOUND;
         } catch (RuntimeException e) {
-            throw new RenewalIsolatedException(Reason.TIMEOUT_UNKNOWN, "TIMEOUT", null, null, null);
+            return false;
         }
     }
 
-    private static Reason reasonOf(String errorType) {
-        if (PG_PROVIDER.equals(errorType)) {
-            return Reason.NON_CARD_PG_DECLINE;
+    private static RenewalIsolatedException isolated(ChargeResult r, Reason reason) {
+        return new RenewalIsolatedException(reason,
+                r == null ? null : r.errorType(),
+                r == null ? null : r.httpStatus(),
+                r == null ? null : r.pgCode(),
+                r == null ? null : r.pgMessage());
+    }
+
+    private static Reason isolationReason(String type) {
+        if (type == null) {
+            return Reason.INFRA;
         }
-        if (errorType != null && INVALID_REQUEST_TYPES.contains(errorType)) {
-            return Reason.INVALID_REQUEST;
-        }
-        if (errorType != null && BILLING_KEY_GONE_TYPES.contains(errorType)) {
-            return Reason.BILLING_KEY_GONE;
-        }
-        return Reason.INFRA;
+        return switch (type) {
+            case "PG_PROVIDER" -> Reason.NON_CARD_PG_DECLINE;
+            case "INVALID_REQUEST", "DISCOUNT_AMOUNT_EXCEEDS_TOTAL_AMOUNT", "SUM_OF_PARTS_EXCEEDS_TOTAL_AMOUNT" ->
+                    Reason.INVALID_REQUEST;
+            case "BILLING_KEY_NOT_FOUND", "BILLING_KEY_ALREADY_DELETED" -> Reason.BILLING_KEY_GONE;
+            default -> Reason.INFRA;
+        };
     }
 }

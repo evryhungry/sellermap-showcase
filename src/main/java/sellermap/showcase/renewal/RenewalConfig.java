@@ -8,7 +8,6 @@ import org.springframework.context.annotation.Configuration;
 
 import java.time.Clock;
 import java.time.ZoneId;
-import java.util.Optional;
 
 @Configuration
 public class RenewalConfig {
@@ -49,8 +48,8 @@ public class RenewalConfig {
             }
 
             @Override
-            public Optional<ChargeResult> find(String paymentId) {
-                return Optional.empty();
+            public PaymentLookup lookup(String paymentId) {
+                return PaymentLookup.NOT_FOUND;
             }
         };
     }

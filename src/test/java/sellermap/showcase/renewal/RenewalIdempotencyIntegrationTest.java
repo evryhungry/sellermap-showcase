@@ -13,10 +13,11 @@ import sellermap.showcase.common.SubscriberRepository;
 import sellermap.showcase.renewal.BillingGateway.ChargeResult;
 
 import java.time.LocalDate;
-import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -34,18 +35,28 @@ class RenewalIdempotencyIntegrationTest {
         FakeBillingGateway fakeBillingGateway() {
             return new FakeBillingGateway();
         }
+
+        @Bean
+        @Primary
+        MovableClock movableClock() {
+            return new MovableClock();
+        }
     }
 
     @Autowired SubscriptionRenewalService service;
     @Autowired SubscriberRepository subscribers;
     @Autowired PaymentHistoryRepository histories;
+    @Autowired PaymentOrderRepository orders;
     @Autowired FakeBillingGateway gateway;
+    @Autowired MovableClock clock;
 
-    private final LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+    private LocalDate today;
 
     @BeforeEach
     void reset() {
         gateway.reset();
+        clock.reset();
+        today = LocalDate.now(clock);
     }
 
     private Long expiredPro(boolean autoRenewal, String billingKey) {
@@ -67,7 +78,7 @@ class RenewalIdempotencyIntegrationTest {
     }
 
     @Test
-    @DisplayName("겹쳐 실행된 두 배치가 같은 사용자를 동시에 갱신해도 결제는 한 번이다")
+    @DisplayName("겹쳐 실행된 두 배치가 같은 사용자를 동시에 갱신해도 청구는 한 실행만 보낸다")
     void concurrentRunsChargeOnce() throws Exception {
         Long id = expiredPro(true, "key-1");
         CountDownLatch start = new CountDownLatch(1);
@@ -81,9 +92,19 @@ class RenewalIdempotencyIntegrationTest {
             Future<RenewalResult> a = pool.submit(renew);
             Future<RenewalResult> b = pool.submit(renew);
             start.countDown();
-            List<RenewalResult> results = List.of(a.get(), b.get());
+            // 청구권을 못 받은 실행은 보내지 않고 조회로 확정한다. 앞 실행이 아직 결제 중이면 격리되고 다음 실행이 확정한다.
+            List<Object> results = new ArrayList<>();
+            for (Future<RenewalResult> f : List.of(a, b)) {
+                try {
+                    results.add(f.get());
+                } catch (ExecutionException e) {
+                    assertThat(e.getCause()).isInstanceOf(RenewalIsolatedException.class);
+                    results.add(e.getCause());
+                }
+            }
 
             assertThat(results).filteredOn(r -> r == RenewalResult.RENEWED).hasSize(1);
+            assertThat(gateway.chargeCalls()).isEqualTo(1);
             assertThat(gateway.captures()).isEqualTo(1);
             assertThat(subscribers.findById(id).orElseThrow().getExpirationDate()).isEqualTo(today.plusMonths(1));
             assertThat(histories.findByOwnerId(id)).hasSize(1);
@@ -96,18 +117,42 @@ class RenewalIdempotencyIntegrationTest {
     @DisplayName("응답을 잃은 결제는 다음 실행이 조회로 확인해 다시 청구하지 않고 확정한다")
     void lostResponseIsConfirmedWithoutSecondCharge() {
         Long id = expiredPro(true, "key-1");
-        gateway.loseNextResponses(true);
+        gateway.becomeUnreachableAfterCharging(true);
 
         assertThatThrownBy(() -> service.renewSubscriptionWithOutcome(id))
                 .isInstanceOfSatisfying(RenewalIsolatedException.class,
-                        e -> assertThat(e.getReason()).isEqualTo(RenewalIsolatedException.Reason.TIMEOUT_UNKNOWN));
+                        e -> assertThat(e.getReason()).isEqualTo(RenewalIsolatedException.Reason.TIMEOUT_PROBE_FAILED));
         assertThat(subscribers.findById(id).orElseThrow().getPlan()).isEqualTo(Subscriber.Plan.PRO);
 
-        gateway.loseNextResponses(false);
+        gateway.becomeUnreachableAfterCharging(false);
         assertThat(service.renewSubscriptionWithOutcome(id).result()).isEqualTo(RenewalResult.RENEWED);
 
         assertThat(gateway.captures()).isEqualTo(1);
         assertThat(gateway.chargeCalls()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("대행사에 닿지 않은 청구는 다음 날 대행사가 모른다고 확인한 뒤에만 같은 결제 ID로 다시 보낸다")
+    void missingChargeIsResentNextDayAfterLookup() {
+        Long id = expiredPro(true, "key-1");
+        gateway.dropChargeRequests(true);
+
+        assertThatThrownBy(() -> service.renewSubscriptionWithOutcome(id))
+                .isInstanceOfSatisfying(RenewalIsolatedException.class,
+                        e -> assertThat(e.getReason()).isEqualTo(RenewalIsolatedException.Reason.TIMEOUT_UNPAID));
+
+        gateway.dropChargeRequests(false);
+        // 같은 날에는 결과를 모르는 주문을 다시 보내지 않는다.
+        assertThatThrownBy(() -> service.renewSubscriptionWithOutcome(id)).isInstanceOf(RenewalIsolatedException.class);
+        assertThat(gateway.chargeCalls()).isEqualTo(1);
+
+        clock.advanceDays(1);
+        assertThat(service.renewSubscriptionWithOutcome(id).result()).isEqualTo(RenewalResult.RENEWED);
+
+        assertThat(gateway.chargeCalls()).isEqualTo(2);
+        assertThat(gateway.captures()).isEqualTo(1);
+        assertThat(orders.findAll()).filteredOn(o -> o.getOwnerId().equals(id)).singleElement()
+                .satisfies(o -> assertThat(o.isFinalized()).isTrue());
     }
 
     @Test
@@ -133,6 +178,7 @@ class RenewalIdempotencyIntegrationTest {
         assertThatThrownBy(() -> service.renewSubscriptionWithOutcome(id)).isInstanceOf(RenewalIsolatedException.class);
 
         gateway.respondWith(ChargeResult.success());
+        clock.advanceDays(1);
         assertThat(service.renewSubscriptionWithOutcome(id).result()).isEqualTo(RenewalResult.RENEWED);
 
         assertThat(gateway.captures()).isEqualTo(1);

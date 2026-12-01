@@ -57,6 +57,12 @@ public class Subscriber {
         this.billingKey = null;
     }
 
+    /** 다음 갱신을 하지 않는다. 빌링키도 함께 지운다. */
+    public void stopAutoRenewal() {
+        this.autoRenewalEnabled = false;
+        this.billingKey = null;
+    }
+
     public Long getId() { return id; }
     public Plan getPlan() { return plan; }
     public LocalDate getExpirationDate() { return expirationDate; }

@@ -13,8 +13,10 @@ public class RenewalIsolatedException extends RuntimeException {
         NON_CARD_PG_DECLINE,
         INVALID_REQUEST,
         BILLING_KEY_GONE,
-        /** 응답을 받지 못했다. 결제 여부는 다음 실행이 조회로 확인한다. */
-        TIMEOUT_UNKNOWN,
+        /** 응답을 받지 못했고, 조회해 보니 결제되지 않았다. */
+        TIMEOUT_UNPAID,
+        /** 응답을 받지 못했고, 조회도 실패했다. 결제 여부는 다음 실행이 조회로 확인한다. */
+        TIMEOUT_PROBE_FAILED,
         INFRA
     }
 

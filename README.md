@@ -8,7 +8,7 @@
 ./gradlew test
 ```
 
-JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 171개 테스트가 돕니다.
+JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 172개 테스트가 돕니다.
 
 ## 읽는 순서
 
@@ -16,9 +16,9 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 171개 테
 
 | 판단 | 볼 곳 | 여기서 볼 점 | 증명하는 테스트 |
 |---|---|---|---|
-| **5분** 카드 사유가 확정될 때만 강등 | [RenewalDeclineClassifier L95–118](src/main/java/sellermap/showcase/renewal/RenewalDeclineClassifier.java#L95-L118) | 모르는 문구와 빈 값은 false, 곧 격리. 가맹점 사유를 카드 문구보다 먼저 거른다(L107) | [RenewalIdempotencyIntegrationTest L114](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L114-L115) |
-| **5분** 강등은 두 길뿐, 나머지는 격리 | [SubscriptionRenewalService L32–50](src/main/java/sellermap/showcase/renewal/SubscriptionRenewalService.java#L32-L50) | 성공과 카드 사유 강등 외 실패는 모두 예외로 던진다(L48). 응답을 잃은 결제는 조회부터 | [RenewalIdempotencyIntegrationTest L96](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L96-L97) |
-| 같은 만료일은 한 번만 청구 | [SubscriptionOrders L50–76](src/main/java/sellermap/showcase/renewal/SubscriptionOrders.java#L50-L76) | 독립 트랜잭션과 사용자 행 잠금 안에서 renewal_{사용자}_{만료일}이 PAID인지 확인(L62–66) | [RenewalIdempotencyIntegrationTest L70](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L70-L71) |
+| **5분** 카드 사유가 확정될 때만 강등 | [RenewalDeclineClassifier L95–118](src/main/java/sellermap/showcase/renewal/RenewalDeclineClassifier.java#L95-L118) | 모르는 문구와 빈 값은 false, 곧 격리. 가맹점 사유를 카드 문구보다 먼저 거른다(L107) | [RenewalIdempotencyIntegrationTest L159](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L159-L160) |
+| **5분** 강등은 두 길뿐, 나머지는 격리 | [SubscriptionRenewalService L33–70](src/main/java/sellermap/showcase/renewal/SubscriptionRenewalService.java#L33-L70) | 예약 → 청구권 → 청구 → 거절 처리 → 확정. 청구 응답이 성공이어도 확정은 조회로 한다(L59). 확정되지 않은 실패는 모두 예외(L65) | [RenewalIdempotencyIntegrationTest L117](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L117-L118) |
+| 같은 만료일은 한 번만 청구 | [SubscriptionOrders L130–151](src/main/java/sellermap/showcase/renewal/SubscriptionOrders.java#L130-L151) | 사용자 행 잠금 안에서 주문 하나(`renewal_{사용자}_{만료일}`)의 청구권을 한 실행에만 준다. 보낸 날에는 다시 보내지 않는다(L141) | [RenewalIdempotencyIntegrationTest L81](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L81-L82) |
 | 연속 격리 5건이면 멈춘다 | [SubscriptionRenewalBatch L83–123](src/main/java/sellermap/showcase/renewal/SubscriptionRenewalBatch.java#L83-L123) | 한 사용자의 예외는 격리. 빌링키 없음과 반복 격리는 서킷에 세지 않는다(L100–107) | [SubscriptionRenewalBatchTest L115](src/test/java/sellermap/showcase/renewal/SubscriptionRenewalBatchTest.java#L115-L116) |
 | 통계는 조회가 아니라 저장값을 고친다 | [MongoDateWriter L24–26](src/main/java/sellermap/showcase/dmstats/MongoDateWriter.java#L24-L26)<br>[DmEventTimeBackfill L20–22](src/main/java/sellermap/showcase/dmstats/DmEventTimeBackfill.java#L20-L22) | 시간대 없는 KST 값의 저장 시점은 JVM 기본 시간대가 정한다. 9시간 보정값이 KST JVM 저장값과 같다 | [DmDailyStatsTimeZoneTest L66](src/test/java/sellermap/showcase/dmstats/DmDailyStatsTimeZoneTest.java#L66-L69) |
 | **5분** 지급은 한 번만 | [IapLedger L43–79](src/main/java/sellermap/showcase/iap/IapLedger.java#L43-L79) | 사용자 행 잠금 뒤 거래 행 상태로 판정. 먼저 온 쪽만 GRANTED, 나중 쪽은 ALREADY_GRANTED | [IapLedgerIntegrationTest L64](src/test/java/sellermap/showcase/iap/IapLedgerIntegrationTest.java#L64-L65) |
@@ -38,16 +38,27 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 171개 테
 
 나머지 실패는 전부 격리합니다. 구독은 그대로 두고 다음 실행에서 같은 결제 ID로 다시 시도합니다.
 
+갱신 한 건은 운영 코드와 같은 순서로 원장을 거칩니다.
+
+1. **예약** (`SubscriptionOrders.reserveRenewal`) 사용자 행을 잠그고 주문을 만든다. 앞선 실행이 남긴 미결 주문이 있으면 새로 만들지 않고 그 주문을 이어간다.
+2. **청구권** (`SubscriptionOrders.claim`) 겹쳐 돈 실행 중 한 곳만 대행사에 보낼 수 있다. 보낸 날에는 다시 보내지 않는다.
+3. **청구** 대행사 응답을 받는다. 응답을 못 받으면 `TIMEOUT`으로 남긴다.
+4. **거절 처리** (`SubscriptionPostings.declineOrIsolate`) 카드 사유면 강등, 아니면 주문만 재시도 대기로 둔다.
+5. **확정** (`PaymentFinalizer.finalizeSubscription`) 대행사를 조회해 결제가 확인될 때만 기간을 늘린다. 청구 응답을 믿지 않으므로, 응답을 잃은 실행과 청구권을 못 받은 실행도 같은 길로 확정한다.
+
 | 파일 | 역할 |
 |---|---|
 | `RenewalDeclineClassifier` | 거절 문구가 카드 사유인지 판정. 모르는 문구와 빈 값은 false(격리) |
-| `SubscriptionRenewalService` | 사용자 한 명의 갱신. 강등은 정상 반환, 격리는 예외 |
-| `SubscriptionOrders` | 사용자 행을 잠근 독립 트랜잭션. 결제 ID(`renewal_{사용자}_{만료일}`)가 멱등 키 |
+| `SubscriptionRenewalService` | 사용자 한 명의 갱신을 위 순서로 이끈다. 강등은 정상 반환, 격리는 예외 |
+| `SubscriptionOrders` | 원장. 예약·청구권·재시도 허용을 사용자 행을 잠근 독립 트랜잭션으로 처리 |
+| `PaymentOrder` · `SubscriptionIntent` | 주문 상태(PREPARED → UNKNOWN → FINALIZED · DECLINED · RETRYABLE)와 주문이 사는 것(빌링키, 보낸 날) |
+| `SubscriptionPostings` | 주문의 결과를 구독에 반영. 확정과 카드 거절 강등을 한 번만 기록 |
+| `PaymentFinalizer` | 결제 확정의 유일한 입구. 조회만 하고 청구하지 않는다 |
 | `SubscriptionRenewalBatch` | 한 사용자의 예외가 나머지를 막지 않게 하고, 연속 격리 5건이면 멈춤 |
 
 서킷브레이커는 두 가지 격리를 세지 않습니다. 빌링키 없음은 결제 대행사를 부르기 전에 걸러지므로 장애 신호가 아닙니다. 만료 후 여러 날 지난 반복 격리를 세면, id 앞쪽에 몰린 영구 격리 사용자 때문에 매일 같은 자리에서 멈춰 뒤 사용자가 영영 처리되지 않습니다.
 
-테스트: `RenewalDeclineClassifierTest`(97), `SubscriptionRenewalBatchTest`(14), `RenewalIdempotencyIntegrationTest`(9, 두 실행이 겹치는 경우와 응답을 잃은 결제 포함).
+테스트: `RenewalDeclineClassifierTest`(97), `SubscriptionRenewalBatchTest`(14), `RenewalIdempotencyIntegrationTest`(10, 두 실행이 겹치는 경우, 응답을 잃은 결제, 대행사에 닿지 않은 청구의 다음 날 재전송 포함).
 
 ## 2. 통계는 조회가 아니라 저장값을 고친다
 
