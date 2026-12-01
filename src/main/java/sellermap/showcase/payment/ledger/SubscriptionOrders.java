@@ -6,6 +6,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import sellermap.showcase.payment.entity.PaymentHistory;
 import sellermap.showcase.payment.repo.PaymentHistoryRepository;
+import sellermap.showcase.payment.iap.web.StoreSubscriptionGuard;
 import sellermap.showcase.payment.service.RenewalIsolatedException;
 import sellermap.showcase.payment.service.RenewalResult;
 import sellermap.showcase.user.entity.Subscriber;
@@ -36,10 +37,13 @@ public class SubscriptionOrders {
     private final PaymentHistoryRepository histories;
     private final TransactionTemplate tx;
     private final Clock clock;
+    final StoreSubscriptionGuard storeGuard;
 
     public SubscriptionOrders(SubscriberRepository subscribers, PaymentOrderRepository orders,
                               SubscriptionIntentRepository intents, PaymentHistoryRepository histories,
-                              PlatformTransactionManager transactionManager, Clock clock) {
+                              PlatformTransactionManager transactionManager, Clock clock,
+                              StoreSubscriptionGuard storeGuard) {
+        this.storeGuard = storeGuard;
         this.subscribers = subscribers;
         this.orders = orders;
         this.intents = intents;
@@ -49,8 +53,15 @@ public class SubscriptionOrders {
         this.clock = clock;
     }
 
-    /** @param result 청구 없이 끝났으면 그 결과, 주문을 이어가야 하면 null이고 order가 있다 */
-    public record RenewalReservation(PaymentOrder order, RenewalResult result) {
+    /**
+     * @param result 청구 없이 끝났으면 그 결과, 주문을 이어가야 하면 null이고 order가 있다
+     * @param storeManaged 구독 칸이 스토어 구독의 투영이다. 호출자는 이 주문을 청구하지 않고 조회로 확정하거나 닫기만 한다
+     */
+    public record RenewalReservation(PaymentOrder order, RenewalResult result, boolean storeManaged) {
+
+        RenewalReservation(PaymentOrder order, RenewalResult result) {
+            this(order, result, false);
+        }
 
         static RenewalReservation done(RenewalResult result) {
             return new RenewalReservation(null, result);
@@ -60,6 +71,10 @@ public class SubscriptionOrders {
     public RenewalReservation reserveRenewal(Long owner) {
         return transaction(() -> {
             Subscriber u = lock(owner);
+            // 대상 조회와 이 잠금 사이에 스토어 구독이 칸을 가져갔을 수 있다. 스토어 구독자는 PortOne으로 청구·강등·격리하지 않는다.
+            if (storeGuard.storeManaged(owner)) {
+                return storeManagedRenewal(owner);
+            }
             // 만료된 구독의 강등은 미결 주문과 무관하다. 돈의 결과는 주문에 남겨 두고, 해지한 사용자를 PRO로 두지 않는다.
             if (expiredPro(u) && !u.isAutoRenewalEnabled()) {
                 u.removeBillingKey();
@@ -92,6 +107,56 @@ public class SubscriptionOrders {
                     u.getExpirationDate()));
             return new RenewalReservation(o, null);
         });
+    }
+
+    /** 스토어 구독자의 미결 갱신 주문. 보낸 적 없는 주문은 닫고, 보낸 주문은 조회로 확정하도록 돌려준다. */
+    private RenewalReservation storeManagedRenewal(Long owner) {
+        List<PaymentOrder> pending = orders.findByOwnerIdAndProductAndStateIn(
+                owner, PaymentOrder.RENEWAL, PaymentOrder.UNRESOLVED);
+        if (pending.size() > 1) {
+            throw new IllegalStateException("unresolved renewal orders: " + pending.size());
+        }
+        if (pending.isEmpty()) {
+            return RenewalReservation.done(RenewalResult.SKIPPED_NOT_TARGET);
+        }
+        PaymentOrder o = pending.get(0);
+        SubscriptionIntent i = intent(o);
+        if (i.getDispatchedDay() == null) {
+            closeStoreManaged(o, i, "STORE_MANAGED_NOT_CHARGED");
+            return RenewalReservation.done(RenewalResult.SKIPPED_NOT_TARGET);
+        }
+        return new RenewalReservation(o, null, true);
+    }
+
+    /**
+     * 조회 뒤에도 확정되지 않은 스토어 구독자의 갱신 주문을 닫는다. 대행사가 실패를 확정했거나(RETRYABLE), 어제 이전에 보냈는데
+     * 대행사가 모른다고 확인된 주문만 닫는다. 여전히 결과를 모르면 다음 실행에 맡긴다. 구독 칸과 빌링키는 건드리지 않는다.
+     */
+    public boolean closeStoreManagedRenewal(Long owner, String payment, boolean confirmedMissing) {
+        return transaction(() -> {
+            lock(owner);
+            if (!storeGuard.storeManaged(owner)) {
+                return false;
+            }
+            PaymentOrder o = owned(owner, payment);
+            if (!PaymentOrder.UNRESOLVED.contains(o.getState())) {
+                return false;
+            }
+            SubscriptionIntent i = intent(o);
+            boolean failed = PaymentOrder.RETRYABLE.equals(o.getState());
+            boolean missing = confirmedMissing && PaymentOrder.UNKNOWN.equals(o.getState())
+                    && i.getDispatchedDay() != null && i.getDispatchedDay().isBefore(today());
+            if (!failed && !missing) {
+                return false;
+            }
+            closeStoreManaged(o, i, failed ? "STORE_MANAGED_PG_FAILED" : "STORE_MANAGED_PG_NOT_FOUND");
+            return true;
+        });
+    }
+
+    private void closeStoreManaged(PaymentOrder o, SubscriptionIntent i, String code) {
+        i.cancel();
+        o.observe(PaymentOrder.CANCELLED, code);
     }
 
     public record RenewalRetryProbe(String paymentId, LocalDate dispatchedDay) {}
@@ -145,6 +210,13 @@ public class SubscriptionOrders {
             if (i.getDispatchedDay() != null && !i.getDispatchedDay().isBefore(today())) {
                 return false;
             }
+            // 대행사 호출 직전의 마지막 확인. 예약 뒤에 스토어 구독이 칸을 가져갔으면 청구하지 않고 닫는다.
+            // 아직 보내지 않았거나(PREPARED) 대행사가 실패를 확정한(RETRYABLE) 주문이라 닫아도 돈이 오간 적이 없다.
+            if (storeGuard.storeManaged(owner)) {
+                closeStoreManaged(o, i, PaymentOrder.RETRYABLE.equals(o.getState())
+                        ? "STORE_MANAGED_PG_FAILED" : "STORE_MANAGED_NOT_CHARGED");
+                return false;
+            }
             if (!u.isAutoRenewalEnabled() || !Objects.equals(u.getBillingKey(), i.getBillingKey())) {
                 return false;
             }
@@ -168,8 +240,16 @@ public class SubscriptionOrders {
 
     // ---- SubscriptionPostings와 함께 쓰는 원장 규칙 ----
 
+    /** 웹 강등. 스토어 구독 권한이 남아 있으면 그 권한이 칸을 이어받는다(기간을 더하지 않는다). */
     void downgrade(Subscriber u) {
         u.downgrade();
+        storeGuard.afterWebDowngrade(u);
+    }
+
+    /** 이미 닫힌 스토어 구독자 주문인지. 청구권을 못 받은 이유를 가른다. */
+    public static boolean closedStoreManaged(PaymentOrder o) {
+        return PaymentOrder.CANCELLED.equals(o.getState())
+                && o.getVerificationCode() != null && o.getVerificationCode().startsWith("STORE_MANAGED");
     }
 
     PaymentOrder owned(Long owner, String payment) {

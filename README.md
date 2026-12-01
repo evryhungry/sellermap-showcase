@@ -8,7 +8,7 @@
 ./gradlew test
 ```
 
-JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 178개 테스트가 돕니다.
+JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 183개 테스트가 돕니다.
 
 ## 패키지 구조
 
@@ -36,12 +36,12 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 178개 테
 | 판단 | 볼 곳 | 여기서 볼 점 | 증명하는 테스트 |
 |---|---|---|---|
 | **5분** 카드 사유가 확정될 때만 강등 | [RenewalDeclineClassifier L95–118](src/main/java/sellermap/showcase/payment/util/RenewalDeclineClassifier.java#L95-L118) | 모르는 문구와 빈 값은 false, 곧 격리. 가맹점 사유를 카드 문구보다 먼저 거른다(L107) | [RenewalIdempotencyIntegrationTest L162](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L162-L163) |
-| **5분** 강등은 두 길뿐, 나머지는 격리 | [SubscriptionRenewalService L37–74](src/main/java/sellermap/showcase/payment/service/SubscriptionRenewalService.java#L37-L74) | 예약 → 청구권 → 청구 → 거절 처리 → 확정. 청구 응답이 성공이어도 확정은 조회로 한다(L63). 확정되지 않은 실패는 모두 예외(L69) | [RenewalIdempotencyIntegrationTest L120](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L120-L121) |
-| 같은 만료일은 한 번만 청구 | [SubscriptionOrders L134–155](src/main/java/sellermap/showcase/payment/ledger/SubscriptionOrders.java#L134-L155) | 사용자 행 잠금 안에서 주문 하나(`renewal_{사용자}_{만료일}`)의 청구권을 한 실행에만 준다. 보낸 날에는 다시 보내지 않는다(L145) | [RenewalIdempotencyIntegrationTest L84](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L84-L85) |
+| **5분** 강등은 두 길뿐, 나머지는 격리 | [SubscriptionRenewalService L38–83](src/main/java/sellermap/showcase/payment/service/SubscriptionRenewalService.java#L38-L83) | 예약 → 청구권 → 청구 → 거절 처리 → 확정. 청구 응답이 성공이어도 확정은 조회로 한다(L72). 확정되지 않은 실패는 모두 예외(L78) | [RenewalIdempotencyIntegrationTest L120](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L120-L121) |
+| 같은 만료일은 한 번만 청구 | [SubscriptionOrders L199–227](src/main/java/sellermap/showcase/payment/ledger/SubscriptionOrders.java#L199-L227) | 사용자 행 잠금 안에서 주문 하나(`renewal_{사용자}_{만료일}`)의 청구권을 한 실행에만 준다. 보낸 날에는 다시 보내지 않는다(L210) | [RenewalIdempotencyIntegrationTest L84](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L84-L85) |
 | 연속 격리 5건이면 멈춘다 | [SubscriptionRenewalBatch L88–128](src/main/java/sellermap/showcase/config/batch/SubscriptionRenewalBatch.java#L88-L128) | 한 사용자의 예외는 격리. 빌링키 없음과 반복 격리는 서킷에 세지 않는다(L105–112) | [SubscriptionRenewalBatchTest L121](src/test/java/sellermap/showcase/config/batch/SubscriptionRenewalBatchTest.java#L121-L122) |
 | 통계는 조회가 아니라 저장값을 고친다 | [MongoDateWriter L24–26](src/main/java/sellermap/showcase/instagram/repo/MongoDateWriter.java#L24-L26)<br>[DmEventTimeBackfill L20–22](src/main/java/sellermap/showcase/instagram/service/DmEventTimeBackfill.java#L20-L22) | 시간대 없는 KST 값의 저장 시점은 JVM 기본 시간대가 정한다. 9시간 보정값이 KST JVM 저장값과 같다 | [DmDailyStatsTimeZoneTest L69](src/test/java/sellermap/showcase/instagram/repo/DmDailyStatsTimeZoneTest.java#L69-L72) |
 | **5분** 지급은 한 번만 | [IapLedger L82–155](src/main/java/sellermap/showcase/payment/iap/ledger/IapLedger.java#L82-L155) | 잠금 밖에서 정한 소유자의 행을 잠그고 다시 판정해 같을 때만 지급표로 간다(L85–96). 먼저 온 쪽만 GRANTED, 나중 쪽은 ALREADY_GRANTED | [IapLedgerIntegrationTest L106](src/test/java/sellermap/showcase/payment/iap/ledger/IapLedgerIntegrationTest.java#L106-L107) |
-| 스토어 구독 중 웹 구독 차단 | [StoreSubscriptionGuard L48–63](src/main/java/sellermap/showcase/payment/iap/web/StoreSubscriptionGuard.java#L48-L63) | 권한 있음은 활성, 권한이 끝나도 스토어 재시도 중이면 막는다. 종료 시각이 지나면 알림이 없어도 풀린다 | [StoreSubscriptionGuardTest L65](src/test/java/sellermap/showcase/payment/iap/web/StoreSubscriptionGuardTest.java#L65-L68) |
+| 스토어 구독 중 웹 구독 차단 | [StoreSubscriptionGuard L86–101](src/main/java/sellermap/showcase/payment/iap/web/StoreSubscriptionGuard.java#L86-L101) | 권한 있음은 활성, 권한이 끝나도 스토어 재시도 중이면 막는다. 종료 시각이 지나면 알림이 없어도 풀린다 | [StoreSubscriptionGuardTest L65](src/test/java/sellermap/showcase/payment/iap/web/StoreSubscriptionGuardTest.java#L65-L68) |
 | 막기 전에 먼저 본다 | [ApiGradeRegistry L139–172](src/main/java/sellermap/showcase/auth/presentation/guard/ApiGradeRegistry.java#L139-L172)<br>[AuthGuardInterceptor L114–130](src/main/java/sellermap/showcase/auth/presentation/guard/AuthGuardInterceptor.java#L114-L130) | 위반은 항상 기록하고 막을지는 그룹별 모드가 정한다. 선언이 없으면 골든 테스트가 깬다 | [EndpointClassificationTest L41](src/test/java/sellermap/showcase/auth/presentation/guard/EndpointClassificationTest.java#L41-L42) |
 
 ## 1. 모르는 실패는 강등하지 않고 격리한다
@@ -131,11 +131,24 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 178개 테
 | `IapLineage` · `IapLineages` | 구독 계보와 그 동기화. 소유자 고정, 옛 상태 무시, 임시 권한 |
 | `IapLineageValidity` | 권한 있음 · 재시도 중의 단일 정의. 투영과 웹 구독 차단이 같이 쓴다 |
 | `IapEntitlementProjector` · `WebSubscriptionOwnership` | 계보 권한을 웹 구독 칸에 투영. 웹이 소유한 칸은 덮지 않는다 |
-| `StoreSubscriptionGuard` · `StoreLineage` | 웹 구독 시작을 막는 사유. 웹 코드는 이 판정만 부른다 |
+| `StoreSubscriptionGuard` · `StoreLineage` | 웹 구독 시작을 막는 사유와 웹 정기결제 원장과 만나는 곳(스토어 구독자 판정, 강등 · 확정 직후 처리) |
+
+### 웹 정기결제와 만나는 곳
+
+구독 칸은 하나입니다. 칸이 스토어 구독의 투영이면(`IapPremiumSlot` 행이 있으면) 웹 정기결제 원장은 그 사용자를 PortOne으로 청구 · 강등 · 격리하지 않습니다. 운영 코드와 같이 이 판정은 모두 `StoreSubscriptionGuard`를 거칩니다.
+
+| 시점 | 하는 일 | 코드 |
+|---|---|---|
+| 갱신 예약 | 스토어 구독자면 새 주문을 만들지 않는다. 보낸 적 없는 미결 주문은 닫고, 이미 보낸 주문은 청구하지 않고 조회로 확정하거나 닫는다 | `SubscriptionOrders.reserveRenewal` · `storeManagedRenewal`, `SubscriptionRenewalService.reconcileStoreManaged` |
+| 청구 직전 | 예약 뒤에 스토어 구독이 칸을 가져갔으면 주문을 닫고 청구하지 않는다 | `SubscriptionOrders.claim` |
+| 웹 강등 직후 | 스토어 권한이 남아 있으면 그 권한이 칸을 이어받는다. 기간을 더하지 않는다 | `StoreSubscriptionGuard.afterWebDowngrade` |
+| 웹 확정 직후 | 칸이 다시 웹 소유가 되므로 슬롯을 지운다. 스토어도 권한을 쥐고 있으면 이중 청구 경보를 남긴다 | `StoreSubscriptionGuard.afterWebPosting` |
+
+웹 첫 구독을 시작하는 경로는 이 저장소에 아직 없어, `webStartBlock`은 지금은 테스트에서만 부릅니다.
 
 여기 옮기지 않은 것: App Store Server API · Google Play API 호출, 씨앗(소모성) 상품 · 구독 결제 내역 · 매출 이벤트, Google 교체 구매(linked token) 체인, 스토어 알림 수신(Outbox에 먼저 쓰고 처리 뒤 ack, Google 알림의 Pub/Sub OIDC 토큰 검증), Google 정기 대조. 운영 저장소에 있고, 이 저장소는 그 결과로 만들어진 사실을 판정하는 부분만 담았습니다.
 
-테스트: `IapLedgerIntegrationTest`(14, 동시 도착 6건 중 지급 1건, 토큰 귀속 · 격리, 환불 취소, 늦게 온 옛 상태, 임시 권한, 웹 소유 칸 포함), `StoreSubscriptionGuardTest`(12, 만료 알림 누락 · 재시도 기한 경계 포함).
+테스트: `IapLedgerIntegrationTest`(14, 동시 도착 6건 중 지급 1건, 토큰 귀속 · 격리, 환불 취소, 늦게 온 옛 상태, 임시 권한, 웹 소유 칸 포함), `StoreSubscriptionGuardTest`(12, 만료 알림 누락 · 재시도 기한 경계 포함), `WebStoreBoundaryIntegrationTest`(5, 스토어 구독자 갱신 제외 · 청구 직전 닫기 · 강등 인계 · 보낸 주문 확정 · 없는 주문 닫기).
 
 ## 4. 막기 전에 먼저 본다
 

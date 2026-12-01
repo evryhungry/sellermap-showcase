@@ -2,6 +2,7 @@ package sellermap.showcase.payment.service;
 
 import org.springframework.stereotype.Service;
 import sellermap.showcase.payment.ledger.PaymentFinalizer;
+import sellermap.showcase.payment.ledger.PaymentOrder;
 import sellermap.showcase.payment.ledger.SubscriptionIntent;
 import sellermap.showcase.payment.ledger.SubscriptionOrders;
 import sellermap.showcase.payment.ledger.SubscriptionOrders.RenewalReservation;
@@ -40,6 +41,9 @@ public class SubscriptionRenewalService {
             return RenewalOutcome.of(reserved.result());
         }
         String payment = reserved.order().getPaymentId();
+        if (reserved.storeManaged()) {
+            return reconcileStoreManaged(owner, payment);
+        }
 
         // 어제 보냈는데 결과를 모르는 주문은, 대행사가 이 결제 ID를 모른다고 확인될 때만 다시 보낸다.
         var retry = ledger.renewalRetryProbe(owner, payment);
@@ -48,7 +52,12 @@ public class SubscriptionRenewalService {
         }
 
         ChargeResult response = null;
-        if (ledger.claim(owner, payment)) {
+        boolean claimed = ledger.claim(owner, payment);
+        // 예약 뒤에 스토어 구독이 칸을 가져가 청구권 확인에서 주문이 닫혔다. 청구하지 않았고 강등·격리할 일도 없다.
+        if (!claimed && SubscriptionOrders.closedStoreManaged(ledger.readOwned(owner, payment))) {
+            return RenewalOutcome.of(RenewalResult.SKIPPED_NOT_TARGET);
+        }
+        if (claimed) {
             SubscriptionIntent i = ledger.snapshot(reserved.order().getId());
             response = charge(payment, i.getBillingKey(), reserved.order().getAmount());
             if (!response.paid() && SubscriptionPostings.PG_PROVIDER.equals(response.errorType())) {
@@ -71,6 +80,23 @@ public class SubscriptionRenewalService {
                         ? Reason.TIMEOUT_PROBE_FAILED
                         : Reason.TIMEOUT_UNPAID)
                 : isolationReason(response == null ? null : response.errorType()));
+    }
+
+    /**
+     * 스토어 구독자에게 남은, 이미 보낸 갱신 주문. 청구권을 가져가거나 청구하지 않고 조회와 공용 확정만 한다.
+     * 결제됐으면 웹 확정(양쪽 원장 보존, 이중 청구 경보), 실패나 없음이 확정되면 주문을 닫고, 여전히 모르면 다음 실행에 맡긴다.
+     * 스토어 구독자의 칸은 강등하거나 격리하지 않는다.
+     */
+    private RenewalOutcome reconcileStoreManaged(Long owner, String payment) {
+        Posted completed = finalizer.finalizeSubscription(owner, payment);
+        if (completed.order().isFinalized()) {
+            return completed.fresh()
+                    ? new RenewalOutcome(RenewalResult.RENEWED, payment, completed.order().getAmount())
+                    : RenewalOutcome.of(RenewalResult.SKIPPED_IDEMPOTENT);
+        }
+        boolean missing = PaymentOrder.UNKNOWN.equals(completed.order().getState()) && confirmedMissing(payment);
+        ledger.closeStoreManagedRenewal(owner, payment, missing);
+        return RenewalOutcome.of(RenewalResult.SKIPPED_NOT_TARGET);
     }
 
     /** 응답을 받지 못한 청구는 TIMEOUT으로 태깅한다. 운영에서는 PortOne 클라이언트가 이 태깅을 한다. */

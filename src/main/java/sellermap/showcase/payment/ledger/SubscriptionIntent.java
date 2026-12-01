@@ -42,6 +42,10 @@ public class SubscriptionIntent {
         this.dispatchedDay = day;
     }
 
+    void cancel() {
+        this.dispatchedDay = null;
+    }
+
     void posted(LocalDate start, LocalDate end) {
         this.periodStart = start;
         this.periodEnd = end;

@@ -39,7 +39,8 @@ public class SubscriptionPostings {
             Subscriber u = ledger.lock(owner);
             PaymentOrder o = ledger.owned(owner, payment);
             SubscriptionIntent i = ledger.intent(o);
-            if (o.isFinalized() || PaymentOrder.DECLINED.equals(o.getState())) {
+            if (o.isFinalized() || PaymentOrder.DECLINED.equals(o.getState())
+                    || PaymentOrder.CANCELLED.equals(o.getState())) {
                 return new Posted(o, false);
             }
             if (evidence != PaymentLookup.PAID) {
@@ -57,6 +58,8 @@ public class SubscriptionPostings {
             if (!renew) {
                 u.stopAutoRenewal();
             }
+            // 칸이 다시 웹 소유가 됐다(다음 갱신 배치 대상). 스토어 구독도 권한을 쥐고 있으면 양쪽이 청구한 것이라 경보만 남긴다.
+            ledger.storeGuard.afterWebPosting(u);
             histories.save(PaymentHistory.paid(payment, owner, o.getAmount(), start, end));
             i.posted(start, end);
             o.finalizePayment(ledger.now());

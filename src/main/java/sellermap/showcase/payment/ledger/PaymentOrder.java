@@ -13,7 +13,8 @@ import java.util.List;
 
 /**
  * 결제 주문 한 건의 상태. 돈이 오갔는지는 이 행의 상태로만 판단한다.
- * PREPARED(보내기 전) → UNKNOWN(보냈고 결과 모름) → FINALIZED(확정) | DECLINED(카드 거절) | RETRYABLE(대행사가 실패를 확정, 다음 날 재시도).
+ * PREPARED(보내기 전) → UNKNOWN(보냈고 결과 모름) → FINALIZED(확정) | DECLINED(카드 거절) | RETRYABLE(대행사가 실패를 확정, 다음 날 재시도)
+ * | CANCELLED(스토어 구독이 칸을 가져가 청구 없이 닫음).
  */
 @Entity
 @Table(uniqueConstraints = @UniqueConstraint(name = "uk_payment_order_payment_id", columnNames = "paymentId"))
@@ -26,6 +27,8 @@ public class PaymentOrder {
     public static final String RETRYABLE = "RETRYABLE";
     public static final String DECLINED = "DECLINED";
     public static final String FINALIZED = "FINALIZED";
+    /** 청구하지 않고 닫았다. 스토어 구독이 구독 칸을 가져가 웹 갱신이 필요 없어진 주문이다. */
+    public static final String CANCELLED = "CANCELLED";
 
     /** 아직 돈의 결과가 정해지지 않은 상태. 이 상태의 주문이 있으면 새 주문을 만들지 않고 그 주문을 이어간다. */
     public static final List<String> UNRESOLVED = List.of(PREPARED, UNKNOWN, RETRYABLE);
