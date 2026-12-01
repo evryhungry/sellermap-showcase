@@ -56,6 +56,11 @@ public class StoreSubscriptionGuard {
         this.sandboxAllowed = sandboxAllowed;
     }
 
+    /** 웹 구독 시작을 막는 사유. 앱에서 시작한 미결 구매 판정은 이 저장소에 없어 계보만 본다. */
+    public Optional<ErrorCode> webStartBlock(Long owner) {
+        return webStartBlock(owner, false);
+    }
+
     /** 웹 구독 시작을 막는 사유. 호출자는 그 사용자 행 잠금을 쥔 트랜잭션 안에서 부른다. */
     public Optional<ErrorCode> webStartBlock(Long owner, boolean unresolvedStorePurchase) {
         List<StoreLineage> owned = IapLineageValidity.counted(lineages.findByOwnerId(owner), sandboxAllowed).stream()

@@ -21,6 +21,8 @@ import java.util.List;
 public class PaymentOrder {
 
     public static final String RENEWAL = "RENEWAL";
+    /** 웹 첫 구독 결제. */
+    public static final String SUBSCRIPTION = "SUBSCRIPTION";
 
     public static final String PREPARED = "PREPARED";
     public static final String UNKNOWN = "UNKNOWN";
@@ -61,10 +63,18 @@ public class PaymentOrder {
     }
 
     static PaymentOrder renewal(String paymentId, Long ownerId, long amount) {
+        return of(paymentId, ownerId, RENEWAL, amount);
+    }
+
+    static PaymentOrder subscription(String paymentId, Long ownerId, long amount) {
+        return of(paymentId, ownerId, SUBSCRIPTION, amount);
+    }
+
+    private static PaymentOrder of(String paymentId, Long ownerId, String product, long amount) {
         PaymentOrder o = new PaymentOrder();
         o.paymentId = paymentId;
         o.ownerId = ownerId;
-        o.product = RENEWAL;
+        o.product = product;
         o.amount = amount;
         o.state = PREPARED;
         return o;

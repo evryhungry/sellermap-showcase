@@ -9,7 +9,7 @@ import sellermap.showcase.common.slack.BatchRenewalSummary;
 import sellermap.showcase.common.slack.RenewalSummarySink;
 import sellermap.showcase.payment.service.RenewalIsolatedException;
 import sellermap.showcase.payment.service.RenewalOutcome;
-import sellermap.showcase.payment.service.SubscriptionRenewalService;
+import sellermap.showcase.payment.service.SubscriptionPaymentService;
 import sellermap.showcase.user.entity.Subscriber;
 import sellermap.showcase.user.repo.SubscriberRepository;
 
@@ -48,11 +48,11 @@ public class SubscriptionRenewalBatch {
             Set.of(RenewalIsolatedException.Reason.NO_BILLING_KEY);
 
     private final SubscriberRepository subscribers;
-    private final SubscriptionRenewalService renewalService;
+    private final SubscriptionPaymentService renewalService;
     private final RenewalSummarySink summarySink;
     private final Clock clock;
 
-    public SubscriptionRenewalBatch(SubscriberRepository subscribers, SubscriptionRenewalService renewalService,
+    public SubscriptionRenewalBatch(SubscriberRepository subscribers, SubscriptionPaymentService renewalService,
                                     RenewalSummarySink summarySink, Clock clock) {
         this.subscribers = subscribers;
         this.renewalService = renewalService;

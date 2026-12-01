@@ -1,6 +1,8 @@
 package sellermap.showcase.payment.ledger;
 
 import org.springframework.stereotype.Component;
+import sellermap.showcase.common.exception.ApiException;
+import sellermap.showcase.common.exception.ErrorCode;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -18,6 +20,8 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
@@ -92,6 +96,10 @@ public class SubscriptionOrders {
             }
             if (!expiredPro(u)) {
                 return RenewalReservation.done(RenewalResult.SKIPPED_NOT_TARGET);
+            }
+            // 웹 첫 결제가 아직 결과를 기다리는 중이면 갱신 주문을 따로 만들지 않는다. 그 주문이 끝난 뒤 다음 실행이 본다.
+            if (orders.existsByOwnerIdAndProductAndStateIn(owner, PaymentOrder.SUBSCRIPTION, PaymentOrder.UNRESOLVED)) {
+                throw new RenewalIsolatedException(RenewalIsolatedException.Reason.INFRA, null, null, null, null);
             }
             // 결제 ID가 멱등 키다. 만료일이 그대로면 몇 번을 실행해도 같은 ID가 나온다.
             String payment = paymentIdOf(owner, u.getExpirationDate());
@@ -197,7 +205,8 @@ public class SubscriptionOrders {
      * 대행사가 실패를 확정한 주문(RETRYABLE)도 같은 날에는 다시 보내지 않는다.
      */
     public boolean claim(Long owner, String payment) {
-        return transaction(() -> {
+        ErrorCode[] blocked = {null};
+        boolean claimed = transaction(() -> {
             Subscriber u = lock(owner);
             PaymentOrder o = owned(owner, payment);
             SubscriptionIntent i = intent(o);
@@ -210,20 +219,188 @@ public class SubscriptionOrders {
             if (i.getDispatchedDay() != null && !i.getDispatchedDay().isBefore(today())) {
                 return false;
             }
-            // 대행사 호출 직전의 마지막 확인. 예약 뒤에 스토어 구독이 칸을 가져갔으면 청구하지 않고 닫는다.
-            // 아직 보내지 않았거나(PREPARED) 대행사가 실패를 확정한(RETRYABLE) 주문이라 닫아도 돈이 오간 적이 없다.
-            if (storeGuard.storeManaged(owner)) {
-                closeStoreManaged(o, i, PaymentOrder.RETRYABLE.equals(o.getState())
-                        ? "STORE_MANAGED_PG_FAILED" : "STORE_MANAGED_NOT_CHARGED");
-                return false;
-            }
-            if (!u.isAutoRenewalEnabled() || !Objects.equals(u.getBillingKey(), i.getBillingKey())) {
-                return false;
+            if (PaymentOrder.SUBSCRIPTION.equals(o.getProduct())) {
+                // 웹 첫 결제의 대행사 호출 직전 마지막 확인. 주문을 만든 뒤에 스토어 구독이 생겼으면 청구하지 않고 주문을 닫는다.
+                // 닫은 결과는 남기고(커밋), 호출자에게는 차단 사유를 돌려준다.
+                Optional<ErrorCode> block = storeBlock(owner);
+                if (block.isPresent()) {
+                    closeForStore(o, i);
+                    blocked[0] = block.get();
+                    return false;
+                }
+                if (i.getBillingKey() == null) {
+                    throw new ApiException(ErrorCode.PAYMENT_ORDER_UNRESOLVED);
+                }
+            } else {
+                // 갱신의 대행사 호출 직전 마지막 확인. 예약 뒤에 스토어 구독이 칸을 가져갔으면 청구하지 않고 닫는다.
+                // 아직 보내지 않았거나(PREPARED) 대행사가 실패를 확정한(RETRYABLE) 주문이라 닫아도 돈이 오간 적이 없다.
+                if (storeGuard.storeManaged(owner)) {
+                    closeStoreManaged(o, i, PaymentOrder.RETRYABLE.equals(o.getState())
+                            ? "STORE_MANAGED_PG_FAILED" : "STORE_MANAGED_NOT_CHARGED");
+                    return false;
+                }
+                if (!u.isAutoRenewalEnabled() || !Objects.equals(u.getBillingKey(), i.getBillingKey())) {
+                    return false;
+                }
             }
             i.dispatched(today());
             o.observe(PaymentOrder.UNKNOWN, null);
             return true;
         });
+        if (blocked[0] != null) {
+            throw new StoreSubscriptionBlocked(blocked[0]);
+        }
+        return claimed;
+    }
+
+    // ---- 웹 첫 구독 ----
+
+    /**
+     * 웹 첫 구독 주문을 만들거나, 결과를 기다리는 같은 주문을 이어간다. 사용자 행을 잠근 채로 스토어 구독과 웹 구독을 확인한다.
+     * 이어가는 주문도 스토어 구독 확인을 건너뛰지 않는다. 주문이 스토어 구독보다 먼저 만들어졌을 수 있기 때문이다.
+     */
+    public PaymentOrder first(Long owner, String product) {
+        try {
+            return transaction(() -> firstAdmitted(lock(owner), product));
+        } catch (ClosedForStore closed) {
+            // 주문 생성 트랜잭션은 통째로 되돌리고, 주문 닫기만 새 트랜잭션에서 잠금 아래 다시 확인해 한다.
+            ErrorCode code = transaction(() -> closeBlockedFirst(closed.owner, closed.payment).orElse(closed.code));
+            throw new StoreSubscriptionBlocked(code);
+        }
+    }
+
+    private PaymentOrder firstAdmitted(Subscriber u, String product) {
+        Long owner = u.getId();
+        List<PaymentOrder> pending = orders.findByOwnerIdAndProductInAndStateIn(
+                owner, List.of(PaymentOrder.SUBSCRIPTION, PaymentOrder.RENEWAL), PaymentOrder.UNRESOLVED);
+        if (pending.size() > 1) {
+            throw new ApiException(ErrorCode.PAYMENT_ORDER_UNRESOLVED);
+        }
+        if (!pending.isEmpty()) {
+            PaymentOrder o = pending.get(0);
+            if (!PaymentOrder.SUBSCRIPTION.equals(o.getProduct())) {
+                throw new ApiException(ErrorCode.PAYMENT_ORDER_UNRESOLVED);
+            }
+            SubscriptionIntent i = intent(o);
+            Optional<ErrorCode> block = storeBlock(owner);
+            if (block.isPresent() && closableForStore(o, i)) {
+                throw new ClosedForStore(block.get(), owner, o.getPaymentId());
+            }
+            if (!Objects.equals(i.getProductId(), product)) {
+                throw new ApiException(ErrorCode.PAYMENT_ORDER_UNRESOLVED);
+            }
+            return o;
+        }
+        requireNoActiveSubscription(u);
+        long amount = quote(product);
+        PaymentOrder o = orders.save(PaymentOrder.subscription("sub_" + UUID.randomUUID(), owner, amount));
+        intents.save(SubscriptionIntent.first(o.getId(), product, u.getBillingKey()));
+        return o;
+    }
+
+    /** 사용자가 등록한 카드의 빌링키를 주문에 묶는다. 이미 다른 키가 묶였으면 거절한다. */
+    public void bind(Long owner, String payment, String billingKey) {
+        transaction(() -> {
+            lock(owner);
+            SubscriptionIntent i = intent(owned(owner, payment));
+            if (i.getBillingKey() != null) {
+                if (!i.getBillingKey().equals(billingKey)) {
+                    throw new ApiException(ErrorCode.PAYMENT_ORDER_INPUT_CONFLICT);
+                }
+                return null;
+            }
+            i.bind(billingKey);
+            return null;
+        });
+    }
+
+    /** 스토어 구독이 막는 기존 첫 주문을 닫는다(별도 트랜잭션). 현재 차단 사유를 돌려준다. */
+    private Optional<ErrorCode> closeBlockedFirst(Long owner, String payment) {
+        lock(owner);
+        PaymentOrder o = owned(owner, payment);
+        Optional<ErrorCode> block = storeBlock(owner);
+        if (block.isPresent() && !o.isFinalized()) {
+            closeForStore(o, intent(o));
+        }
+        return block;
+    }
+
+    /**
+     * 스토어 구독이 막는 첫 주문을 닫는다. 돈이 오갈 수 없었던 주문(보낸 적 없음)이나 대행사가 실패를 확정한 주문(RETRYABLE)만 닫는다.
+     * 이미 청구됐을 수 있는 주문은 조회로 확정하는 길에 남긴다. 늦게 승인되면 양쪽 원장을 두고 권한은 합집합, 이중 청구 경보를 남긴다.
+     */
+    private boolean closeForStore(PaymentOrder o, SubscriptionIntent i) {
+        if (!closableForStore(o, i)) {
+            return false;
+        }
+        i.cancel();
+        o.observe(PaymentOrder.CANCELLED, "STORE_SUBSCRIPTION");
+        return true;
+    }
+
+    private static boolean closableForStore(PaymentOrder o, SubscriptionIntent i) {
+        if (!PaymentOrder.SUBSCRIPTION.equals(o.getProduct())) {
+            return false;
+        }
+        boolean neverDispatched = PaymentOrder.PREPARED.equals(o.getState()) && i.getDispatchedDay() == null;
+        return neverDispatched || PaymentOrder.RETRYABLE.equals(o.getState());
+    }
+
+    private Optional<ErrorCode> storeBlock(Long owner) {
+        return storeGuard.webStartBlock(owner);
+    }
+
+    /** 스토어 구독이 웹 구독 시작을 막고, 웹 구독이 기간 안이면 새로 시작하지 않는다. 같은 사용자 행 잠금 안에서 본다. */
+    private void requireNoActiveSubscription(Subscriber u) {
+        Optional<ErrorCode> block = storeBlock(u.getId());
+        if (block.isPresent()) {
+            throw new StoreSubscriptionBlocked(block.get());
+        }
+        if (u.getPlan() == Subscriber.Plan.PRO && u.getExpirationDate() != null
+                && !u.getExpirationDate().isBefore(today())) {
+            throw new AlreadySubscribed();
+        }
+    }
+
+    /** 정가만 받는다. 금액은 서버가 정하고, 클라이언트가 보낸 금액은 쓰지 않는다. */
+    private static long quote(String product) {
+        if (!MONTHLY_PRO_PRODUCT.equals(product)) {
+            throw new ApiException(ErrorCode.INVALID_SUBSCRIPTION_PRODUCT);
+        }
+        return MONTHLY_PRO_PRICE;
+    }
+
+    public static class AlreadySubscribed extends ApiException {
+
+        public AlreadySubscribed() {
+            super(ErrorCode.ALREADY_SUBSCRIBED);
+        }
+
+        AlreadySubscribed(ErrorCode code) {
+            super(code);
+        }
+    }
+
+    /** 스토어 구독이 웹 구독 시작을 막는다. 409와 함께 차단 사유를 그대로 돌려준다. */
+    public static class StoreSubscriptionBlocked extends AlreadySubscribed {
+
+        StoreSubscriptionBlocked(ErrorCode code) {
+            super(code);
+        }
+    }
+
+    /** 내부 신호: 이어가려던 첫 주문을 스토어 구독이 막아 닫아야 한다. 주문 생성 트랜잭션은 되돌린다. */
+    private static final class ClosedForStore extends RuntimeException {
+        final ErrorCode code;
+        final Long owner;
+        final String payment;
+
+        ClosedForStore(ErrorCode code, Long owner, String payment) {
+            super(null, null, false, false);
+            this.code = code;
+            this.owner = owner;
+            this.payment = payment;
+        }
     }
 
     public PaymentOrder readOwned(Long owner, String payment) {

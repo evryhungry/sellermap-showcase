@@ -46,7 +46,7 @@ class RenewalIdempotencyIntegrationTest {
         }
     }
 
-    @Autowired SubscriptionRenewalService service;
+    @Autowired SubscriptionPaymentService service;
     @Autowired SubscriberRepository subscribers;
     @Autowired PaymentHistoryRepository histories;
     @Autowired PaymentOrderRepository orders;

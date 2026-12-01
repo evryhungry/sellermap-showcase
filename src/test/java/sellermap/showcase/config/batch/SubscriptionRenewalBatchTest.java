@@ -12,7 +12,7 @@ import sellermap.showcase.payment.service.RenewalIsolatedException;
 import sellermap.showcase.payment.service.RenewalIsolatedException.Reason;
 import sellermap.showcase.payment.service.RenewalOutcome;
 import sellermap.showcase.payment.service.RenewalResult;
-import sellermap.showcase.payment.service.SubscriptionRenewalService;
+import sellermap.showcase.payment.service.SubscriptionPaymentService;
 import sellermap.showcase.user.entity.Subscriber;
 import sellermap.showcase.user.repo.SubscriberRepository;
 
@@ -39,14 +39,14 @@ class SubscriptionRenewalBatchTest {
     private static final LocalDate TODAY = LocalDate.of(2026, 9, 15);
 
     private SubscriberRepository subscribers;
-    private SubscriptionRenewalService service;
+    private SubscriptionPaymentService service;
     private RenewalSummarySink sink;
     private SubscriptionRenewalBatch batch;
 
     @BeforeEach
     void setUp() {
         subscribers = mock(SubscriberRepository.class);
-        service = mock(SubscriptionRenewalService.class);
+        service = mock(SubscriptionPaymentService.class);
         sink = mock(RenewalSummarySink.class);
         batch = new SubscriptionRenewalBatch(subscribers, service, sink, Clock.systemUTC());
     }

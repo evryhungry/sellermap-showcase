@@ -52,10 +52,14 @@ public class SubscriptionPostings {
             }
             LocalDate start = ledger.today();
             LocalDate end = start.plusMonths(1);
-            // 결제가 오가는 사이 사용자가 자동갱신을 끄거나 카드를 바꿨으면, 이번 기간은 주되 다음 갱신은 하지 않는다.
-            boolean renew = u.isAutoRenewalEnabled() && Objects.equals(u.getBillingKey(), i.getBillingKey());
-            u.extendTo(end);
-            if (!renew) {
+            // 첫 구독은 이 결제의 빌링키로 다음 갱신을 잇는다. 갱신은 결제가 오가는 사이 사용자가 자동갱신을 끄거나 카드를 바꿨으면,
+            // 이번 기간은 주되 다음 갱신은 하지 않는다.
+            boolean renew = !PaymentOrder.RENEWAL.equals(o.getProduct())
+                    || u.isAutoRenewalEnabled() && Objects.equals(u.getBillingKey(), i.getBillingKey());
+            if (renew) {
+                u.startPaidPeriod(end, i.getBillingKey());
+            } else {
+                u.extendTo(end);
                 u.stopAutoRenewal();
             }
             // 칸이 다시 웹 소유가 됐다(다음 갱신 배치 대상). 스토어 구독도 권한을 쥐고 있으면 양쪽이 청구한 것이라 경보만 남긴다.
@@ -83,8 +87,10 @@ public class SubscriptionPostings {
                     && RenewalDeclineClassifier.isCardDecline(response.pgCode(), response.pgMessage());
             if (card) {
                 o.observe(PaymentOrder.DECLINED, "CARD_DECLINE");
-                histories.save(PaymentHistory.failedRenewal(payment, owner, o.getAmount(), response.pgMessage()));
-                ledger.downgrade(u);
+                if (PaymentOrder.RENEWAL.equals(o.getProduct())) {   // 첫 구독은 내릴 구독이 없다
+                    histories.save(PaymentHistory.failedRenewal(payment, owner, o.getAmount(), response.pgMessage()));
+                    ledger.downgrade(u);
+                }
                 return true;
             }
             // 대행사가 실패를 확정한 응답이면 다음 날 같은 결제 ID로 한 번 더 보낼 수 있다.

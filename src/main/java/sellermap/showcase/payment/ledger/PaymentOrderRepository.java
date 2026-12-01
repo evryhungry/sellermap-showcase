@@ -11,4 +11,9 @@ public interface PaymentOrderRepository extends JpaRepository<PaymentOrder, Long
     Optional<PaymentOrder> findByOwnerIdAndPaymentId(Long ownerId, String paymentId);
 
     List<PaymentOrder> findByOwnerIdAndProductAndStateIn(Long ownerId, String product, Collection<String> states);
+
+    List<PaymentOrder> findByOwnerIdAndProductInAndStateIn(Long ownerId, Collection<String> products,
+                                                         Collection<String> states);
+
+    boolean existsByOwnerIdAndProductAndStateIn(Long ownerId, String product, Collection<String> states);
 }

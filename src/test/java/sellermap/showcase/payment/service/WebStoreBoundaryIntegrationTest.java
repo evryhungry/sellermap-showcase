@@ -55,7 +55,7 @@ class WebStoreBoundaryIntegrationTest {
         }
     }
 
-    @Autowired SubscriptionRenewalService renewals;
+    @Autowired SubscriptionPaymentService renewals;
     @Autowired SubscriptionOrders ledger;
     @Autowired IapLedger iap;
     @Autowired SubscriberRepository subscribers;

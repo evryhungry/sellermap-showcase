@@ -44,6 +44,14 @@ public class Subscriber {
         return new Subscriber();
     }
 
+    /** 웹 결제가 확정됐다. 기간을 정하고 이 결제의 빌링키로 다음 갱신을 잇는다. */
+    public void startPaidPeriod(LocalDate newExpirationDate, String billingKey) {
+        this.plan = Plan.PRO;
+        this.expirationDate = newExpirationDate;
+        this.autoRenewalEnabled = true;
+        this.billingKey = billingKey;
+    }
+
     public void extendTo(LocalDate newExpirationDate) {
         this.plan = Plan.PRO;
         this.expirationDate = newExpirationDate;

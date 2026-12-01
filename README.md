@@ -8,7 +8,7 @@
 ./gradlew test
 ```
 
-JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 183개 테스트가 돕니다.
+JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 192개 테스트가 돕니다.
 
 ## 패키지 구조
 
@@ -17,7 +17,7 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 183개 테
 | 패키지 | 담은 것 |
 |---|---|
 | `payment.ledger` | 결제 원장. 주문(`PaymentOrder` · `SubscriptionIntent`), 예약 · 청구권(`SubscriptionOrders`), 반영(`SubscriptionPostings`), 확정(`PaymentFinalizer`) |
-| `payment.service` | 갱신 한 건의 흐름(`SubscriptionRenewalService`), 격리 예외, 결제 대행사 경계(`BillingGateway`) |
+| `payment.service` | 갱신 한 건의 흐름(`SubscriptionPaymentService`), 격리 예외, 결제 대행사 경계(`BillingGateway`) |
 | `payment.util` | 거절 사유 분류(`RenewalDeclineClassifier`) |
 | `payment.entity` · `payment.repo` | 구독 결제 내역 |
 | `payment.iap.ledger` | 인앱결제 원장. 귀속 판정 · 지급표 · 계보 · 웹 구독 칸 투영 |
@@ -36,12 +36,12 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 183개 테
 | 판단 | 볼 곳 | 여기서 볼 점 | 증명하는 테스트 |
 |---|---|---|---|
 | **5분** 카드 사유가 확정될 때만 강등 | [RenewalDeclineClassifier L95–118](src/main/java/sellermap/showcase/payment/util/RenewalDeclineClassifier.java#L95-L118) | 모르는 문구와 빈 값은 false, 곧 격리. 가맹점 사유를 카드 문구보다 먼저 거른다(L107) | [RenewalIdempotencyIntegrationTest L162](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L162-L163) |
-| **5분** 강등은 두 길뿐, 나머지는 격리 | [SubscriptionRenewalService L38–83](src/main/java/sellermap/showcase/payment/service/SubscriptionRenewalService.java#L38-L83) | 예약 → 청구권 → 청구 → 거절 처리 → 확정. 청구 응답이 성공이어도 확정은 조회로 한다(L72). 확정되지 않은 실패는 모두 예외(L78) | [RenewalIdempotencyIntegrationTest L120](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L120-L121) |
-| 같은 만료일은 한 번만 청구 | [SubscriptionOrders L199–227](src/main/java/sellermap/showcase/payment/ledger/SubscriptionOrders.java#L199-L227) | 사용자 행 잠금 안에서 주문 하나(`renewal_{사용자}_{만료일}`)의 청구권을 한 실행에만 준다. 보낸 날에는 다시 보내지 않는다(L210) | [RenewalIdempotencyIntegrationTest L84](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L84-L85) |
+| **5분** 강등은 두 길뿐, 나머지는 격리 | [SubscriptionPaymentService L89–134](src/main/java/sellermap/showcase/payment/service/SubscriptionPaymentService.java#L89-L134) | 예약 → 청구권 → 청구 → 거절 처리 → 확정. 청구 응답이 성공이어도 확정은 조회로 한다(L123). 확정되지 않은 실패는 모두 예외(L129) | [RenewalIdempotencyIntegrationTest L120](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L120-L121) |
+| 같은 만료일은 한 번만 청구 | [SubscriptionOrders L207–254](src/main/java/sellermap/showcase/payment/ledger/SubscriptionOrders.java#L207-L254) | 사용자 행 잠금 안에서 주문 하나(`renewal_{사용자}_{만료일}`)의 청구권을 한 실행에만 준다. 보낸 날에는 다시 보내지 않는다(L219) | [RenewalIdempotencyIntegrationTest L84](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L84-L85) |
 | 연속 격리 5건이면 멈춘다 | [SubscriptionRenewalBatch L88–128](src/main/java/sellermap/showcase/config/batch/SubscriptionRenewalBatch.java#L88-L128) | 한 사용자의 예외는 격리. 빌링키 없음과 반복 격리는 서킷에 세지 않는다(L105–112) | [SubscriptionRenewalBatchTest L121](src/test/java/sellermap/showcase/config/batch/SubscriptionRenewalBatchTest.java#L121-L122) |
 | 통계는 조회가 아니라 저장값을 고친다 | [MongoDateWriter L24–26](src/main/java/sellermap/showcase/instagram/repo/MongoDateWriter.java#L24-L26)<br>[DmEventTimeBackfill L20–22](src/main/java/sellermap/showcase/instagram/service/DmEventTimeBackfill.java#L20-L22) | 시간대 없는 KST 값의 저장 시점은 JVM 기본 시간대가 정한다. 9시간 보정값이 KST JVM 저장값과 같다 | [DmDailyStatsTimeZoneTest L69](src/test/java/sellermap/showcase/instagram/repo/DmDailyStatsTimeZoneTest.java#L69-L72) |
 | **5분** 지급은 한 번만 | [IapLedger L82–155](src/main/java/sellermap/showcase/payment/iap/ledger/IapLedger.java#L82-L155) | 잠금 밖에서 정한 소유자의 행을 잠그고 다시 판정해 같을 때만 지급표로 간다(L85–96). 먼저 온 쪽만 GRANTED, 나중 쪽은 ALREADY_GRANTED | [IapLedgerIntegrationTest L106](src/test/java/sellermap/showcase/payment/iap/ledger/IapLedgerIntegrationTest.java#L106-L107) |
-| 스토어 구독 중 웹 구독 차단 | [StoreSubscriptionGuard L86–101](src/main/java/sellermap/showcase/payment/iap/web/StoreSubscriptionGuard.java#L86-L101) | 권한 있음은 활성, 권한이 끝나도 스토어 재시도 중이면 막는다. 종료 시각이 지나면 알림이 없어도 풀린다 | [StoreSubscriptionGuardTest L65](src/test/java/sellermap/showcase/payment/iap/web/StoreSubscriptionGuardTest.java#L65-L68) |
+| 스토어 구독 중 웹 구독 차단 | [StoreSubscriptionGuard L91–106](src/main/java/sellermap/showcase/payment/iap/web/StoreSubscriptionGuard.java#L91-L106) | 권한 있음은 활성, 권한이 끝나도 스토어 재시도 중이면 막는다. 종료 시각이 지나면 알림이 없어도 풀린다 | [StoreSubscriptionGuardTest L65](src/test/java/sellermap/showcase/payment/iap/web/StoreSubscriptionGuardTest.java#L65-L68) |
 | 막기 전에 먼저 본다 | [ApiGradeRegistry L139–172](src/main/java/sellermap/showcase/auth/presentation/guard/ApiGradeRegistry.java#L139-L172)<br>[AuthGuardInterceptor L114–130](src/main/java/sellermap/showcase/auth/presentation/guard/AuthGuardInterceptor.java#L114-L130) | 위반은 항상 기록하고 막을지는 그룹별 모드가 정한다. 선언이 없으면 골든 테스트가 깬다 | [EndpointClassificationTest L41](src/test/java/sellermap/showcase/auth/presentation/guard/EndpointClassificationTest.java#L41-L42) |
 
 ## 1. 모르는 실패는 강등하지 않고 격리한다
@@ -65,10 +65,12 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 183개 테
 4. **거절 처리** (`SubscriptionPostings.declineOrIsolate`) 카드 사유면 강등, 아니면 주문만 재시도 대기로 둔다.
 5. **확정** (`PaymentFinalizer.finalizeSubscription`) 대행사를 조회해 결제가 확인될 때만 기간을 늘린다. 청구 응답을 믿지 않으므로, 응답을 잃은 실행과 청구권을 못 받은 실행도 같은 길로 확정한다.
 
+웹 첫 구독(`SubscriptionPaymentService.registerSubscription`)도 같은 원장을 탑니다. 예약 대신 `SubscriptionOrders.first`가 첫 주문을 만들거나 결과를 기다리던 주문을 이어가고, 카드 빌링키를 묶은 뒤 2~5단계를 그대로 거칩니다. 금액은 서버가 상품으로 정하고, 응답을 잃은 첫 결제도 같은 요청을 다시 보내면 다시 청구하지 않고 조회로 확정합니다. 확정되면 그 빌링키로 다음 갱신을 잇습니다.
+
 | 파일 | 역할 |
 |---|---|
 | `RenewalDeclineClassifier` | 거절 문구가 카드 사유인지 판정. 모르는 문구와 빈 값은 false(격리) |
-| `SubscriptionRenewalService` | 사용자 한 명의 갱신을 위 순서로 이끈다. 강등은 정상 반환, 격리는 예외 |
+| `SubscriptionPaymentService` | 웹 첫 구독(`registerSubscription`)과 사용자 한 명의 갱신을 위 순서로 이끈다. 갱신의 강등은 정상 반환, 격리는 예외 |
 | `SubscriptionOrders` | 원장. 예약·청구권·재시도 허용을 사용자 행을 잠근 독립 트랜잭션으로 처리 |
 | `PaymentOrder` · `SubscriptionIntent` | 주문 상태(PREPARED → UNKNOWN → FINALIZED · DECLINED · RETRYABLE)와 주문이 사는 것(빌링키, 보낸 날) |
 | `SubscriptionPostings` | 주문의 결과를 구독에 반영. 확정과 카드 거절 강등을 한 번만 기록 |
@@ -139,16 +141,17 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 183개 테
 
 | 시점 | 하는 일 | 코드 |
 |---|---|---|
-| 갱신 예약 | 스토어 구독자면 새 주문을 만들지 않는다. 보낸 적 없는 미결 주문은 닫고, 이미 보낸 주문은 청구하지 않고 조회로 확정하거나 닫는다 | `SubscriptionOrders.reserveRenewal` · `storeManagedRenewal`, `SubscriptionRenewalService.reconcileStoreManaged` |
+| 갱신 예약 | 스토어 구독자면 새 주문을 만들지 않는다. 보낸 적 없는 미결 주문은 닫고, 이미 보낸 주문은 청구하지 않고 조회로 확정하거나 닫는다 | `SubscriptionOrders.reserveRenewal` · `storeManagedRenewal`, `SubscriptionPaymentService.reconcileStoreManaged` |
 | 청구 직전 | 예약 뒤에 스토어 구독이 칸을 가져갔으면 주문을 닫고 청구하지 않는다 | `SubscriptionOrders.claim` |
 | 웹 강등 직후 | 스토어 권한이 남아 있으면 그 권한이 칸을 이어받는다. 기간을 더하지 않는다 | `StoreSubscriptionGuard.afterWebDowngrade` |
 | 웹 확정 직후 | 칸이 다시 웹 소유가 되므로 슬롯을 지운다. 스토어도 권한을 쥐고 있으면 이중 청구 경보를 남긴다 | `StoreSubscriptionGuard.afterWebPosting` |
 
-웹 첫 구독을 시작하는 경로는 이 저장소에 아직 없어, `webStartBlock`은 지금은 테스트에서만 부릅니다.
+| 웹 첫 구독 주문 생성 · 재사용 | 스토어 구독이 권한을 쥐었거나 재시도 중이면 시작하지 않는다(409). 결과를 기다리던 첫 주문을 이어갈 때도 다시 확인하고, 막히면 돈이 오갈 수 없었던 주문만 닫는다 | `SubscriptionOrders.first` → `StoreSubscriptionGuard.webStartBlock` |
+| 웹 첫 구독 청구 직전 | 주문을 만든 뒤 스토어 구독이 생겼으면 청구하지 않고 주문을 닫는다(닫은 결과는 남기고 409) | `SubscriptionOrders.claim` |
 
 여기 옮기지 않은 것: App Store Server API · Google Play API 호출, 씨앗(소모성) 상품 · 구독 결제 내역 · 매출 이벤트, Google 교체 구매(linked token) 체인, 스토어 알림 수신(Outbox에 먼저 쓰고 처리 뒤 ack, Google 알림의 Pub/Sub OIDC 토큰 검증), Google 정기 대조. 운영 저장소에 있고, 이 저장소는 그 결과로 만들어진 사실을 판정하는 부분만 담았습니다.
 
-테스트: `IapLedgerIntegrationTest`(14, 동시 도착 6건 중 지급 1건, 토큰 귀속 · 격리, 환불 취소, 늦게 온 옛 상태, 임시 권한, 웹 소유 칸 포함), `StoreSubscriptionGuardTest`(12, 만료 알림 누락 · 재시도 기한 경계 포함), `WebStoreBoundaryIntegrationTest`(5, 스토어 구독자 갱신 제외 · 청구 직전 닫기 · 강등 인계 · 보낸 주문 확정 · 없는 주문 닫기).
+테스트: `IapLedgerIntegrationTest`(14, 동시 도착 6건 중 지급 1건, 토큰 귀속 · 격리, 환불 취소, 늦게 온 옛 상태, 임시 권한, 웹 소유 칸 포함), `StoreSubscriptionGuardTest`(12, 만료 알림 누락 · 재시도 기한 경계 포함), `WebStoreBoundaryIntegrationTest`(5, 스토어 구독자 갱신 제외 · 청구 직전 닫기 · 강등 인계 · 보낸 주문 확정 · 없는 주문 닫기), `SubscriptionCheckoutIntegrationTest`(9, 웹 첫 결제 확정과 갱신 연결 · 응답 유실 후 재요청 확정 · 카드 거절 · 스토어 구독 409 · 청구 직전 닫기 · HTTP 403/409).
 
 ## 4. 막기 전에 먼저 본다
 

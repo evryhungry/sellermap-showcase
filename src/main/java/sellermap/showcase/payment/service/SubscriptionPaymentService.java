@@ -1,6 +1,8 @@
 package sellermap.showcase.payment.service;
 
 import org.springframework.stereotype.Service;
+import sellermap.showcase.common.exception.ApiException;
+import sellermap.showcase.common.exception.ErrorCode;
 import sellermap.showcase.payment.ledger.PaymentFinalizer;
 import sellermap.showcase.payment.ledger.PaymentOrder;
 import sellermap.showcase.payment.ledger.SubscriptionIntent;
@@ -13,12 +15,15 @@ import sellermap.showcase.payment.service.BillingGateway.PaymentLookup;
 import sellermap.showcase.payment.service.RenewalIsolatedException.Reason;
 
 /**
- * 사용자 한 명의 갱신. 주문 예약 → 청구권 → 청구 → 거절 처리 → 확정 순서로 원장을 거친다.
+ * 구독 결제. 웹 첫 구독({@link #registerSubscription})과 정기 갱신({@link #renewSubscriptionWithOutcome})이 같은 원장
+ * (주문 → 청구권 → 청구 → 거절 처리 → 확정)을 거친다.
+ *
+ * <p>사용자 한 명의 갱신. 주문 예약 → 청구권 → 청구 → 거절 처리 → 확정 순서로 원장을 거친다.
  * 강등은 자동갱신 꺼짐과 카드 사유가 확정된 거절 두 길뿐이고 정상 반환으로 알린다.
  * 그 밖의 모든 실패는 {@link RenewalIsolatedException}으로 던져 구독을 건드리지 않는다.
  */
 @Service
-public class SubscriptionRenewalService {
+public class SubscriptionPaymentService {
 
     private static final String TIMEOUT = "TIMEOUT";
 
@@ -27,12 +32,58 @@ public class SubscriptionRenewalService {
     private final PaymentFinalizer finalizer;
     private final BillingGateway gateway;
 
-    public SubscriptionRenewalService(SubscriptionOrders ledger, SubscriptionPostings postings,
+    public SubscriptionPaymentService(SubscriptionOrders ledger, SubscriptionPostings postings,
                                       PaymentFinalizer finalizer, BillingGateway gateway) {
         this.ledger = ledger;
         this.postings = postings;
         this.finalizer = finalizer;
         this.gateway = gateway;
+    }
+
+    /**
+     * 웹 첫 구독. 주문을 만들거나 이어가고({@link SubscriptionOrders#first}), 카드 빌링키를 묶은 뒤 같은 원장으로 결제한다.
+     * 스토어 구독이 있으면 {@link SubscriptionOrders.StoreSubscriptionBlocked}(409), 웹 구독이 기간 안이면
+     * {@link SubscriptionOrders.AlreadySubscribed}(409)를 던진다.
+     */
+    public CheckoutResult registerSubscription(Long owner, String product, String billingKey) {
+        if (billingKey == null || !billingKey.matches("[A-Za-z0-9_-]{1,200}")) {
+            throw new ApiException(ErrorCode.PAYMENT_ORDER_INPUT_CONFLICT);
+        }
+        PaymentOrder order = ledger.first(owner, product);
+        ledger.bind(owner, order.getPaymentId(), billingKey);
+        return executeFirst(owner, order.getPaymentId());
+    }
+
+    private CheckoutResult executeFirst(Long owner, String payment) {
+        PaymentOrder current = ledger.readOwned(owner, payment);
+        if (current.isFinalized() || PaymentOrder.CANCELLED.equals(current.getState())
+                || PaymentOrder.DECLINED.equals(current.getState())) {
+            return result(current);
+        }
+        if (ledger.claim(owner, payment)) {
+            SubscriptionIntent i = ledger.snapshot(current.getId());
+            ChargeResult response = charge(payment, i.getBillingKey(), current.getAmount());
+            if (!response.paid() && SubscriptionPostings.PG_PROVIDER.equals(response.errorType())
+                    && postings.declineOrIsolate(owner, payment, response)) {
+                return new CheckoutResult(CheckoutResult.Status.DECLINED, payment, null);
+            }
+        }
+        // 청구 응답이 성공이어도 확정은 조회로 한다. 갱신과 같은 확정 입구다.
+        return result(finalizer.finalizeSubscription(owner, payment).order());
+    }
+
+    private CheckoutResult result(PaymentOrder o) {
+        if (o.isFinalized()) {
+            return new CheckoutResult(CheckoutResult.Status.PAID, o.getPaymentId(),
+                    ledger.snapshot(o.getId()).getPeriodEnd());
+        }
+        if (PaymentOrder.DECLINED.equals(o.getState())) {
+            return new CheckoutResult(CheckoutResult.Status.DECLINED, o.getPaymentId(), null);
+        }
+        if (PaymentOrder.CANCELLED.equals(o.getState())) {
+            return new CheckoutResult(CheckoutResult.Status.CANCELLED, o.getPaymentId(), null);
+        }
+        return new CheckoutResult(CheckoutResult.Status.PENDING, o.getPaymentId(), null);
     }
 
     public RenewalOutcome renewSubscriptionWithOutcome(Long owner) {
