@@ -7,6 +7,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import sellermap.showcase.payment.iap.account.IapAccountToken;
 import sellermap.showcase.payment.iap.account.IapAccountTokenRepository;
+import sellermap.showcase.payment.iap.apple.AppleFacts;
+import sellermap.showcase.payment.iap.apple.AppleTransactionFact;
 import sellermap.showcase.user.entity.Subscriber;
 import sellermap.showcase.user.repo.SubscriberRepository;
 
@@ -75,6 +77,15 @@ public class IapLedger {
             }
         }
         throw new IllegalStateException("IAP attribution did not settle");
+    }
+
+    /**
+     * Apple 진입점. {@code statuses}는 같은 요청에서 재조회한 구독 상태다. null(조회 실패)이면 거래 사실로만 지급하고
+     * 계보 상태는 비워 둔다. 호출자는 트랜잭션 밖에서 부른다(Apple 호출을 이미 끝낸 뒤 사실만 넘긴다).
+     */
+    public IapLedgerOutcome applyApple(AppleFacts.Transaction transaction, AppleFacts.SubscriptionStatuses statuses,
+                                       Long requester) {
+        return apply(AppleTransactionFact.of(transaction, statuses), requester);
     }
 
     // ---- 지급 TX ----

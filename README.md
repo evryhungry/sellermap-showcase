@@ -8,7 +8,7 @@
 ./gradlew test
 ```
 
-JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 192개 테스트가 돕니다.
+JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 213개 테스트가 돕니다.
 
 ## 패키지 구조
 
@@ -20,6 +20,8 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 192개 테
 | `payment.service` | 갱신 한 건의 흐름(`SubscriptionPaymentService`), 격리 예외, 결제 대행사 경계(`BillingGateway`) |
 | `payment.util` | 거절 사유 분류(`RenewalDeclineClassifier`) |
 | `payment.entity` · `payment.repo` | 구독 결제 내역 |
+| `payment.iap` | 앱 구매 검증(`IapVerifyService`). 경계 검사 · 서명 검증 · 재조회 · 원장 반영 · 응답 |
+| `payment.iap.apple` | Apple 서명 검증기 · 서버 API 경계, 재조회한 사실을 원장 입력으로 옮기는 매핑 |
 | `payment.iap.ledger` | 인앱결제 원장. 귀속 판정 · 지급표 · 계보 · 웹 구독 칸 투영 |
 | `payment.iap.web` | 웹 구독 시작 차단(`StoreSubscriptionGuard`) |
 | `payment.iap.account` | 구매 전에 발급하는 계정 토큰 |
@@ -40,7 +42,7 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 192개 테
 | 같은 만료일은 한 번만 청구 | [SubscriptionOrders L207–254](src/main/java/sellermap/showcase/payment/ledger/SubscriptionOrders.java#L207-L254) | 사용자 행 잠금 안에서 주문 하나(`renewal_{사용자}_{만료일}`)의 청구권을 한 실행에만 준다. 보낸 날에는 다시 보내지 않는다(L219) | [RenewalIdempotencyIntegrationTest L84](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L84-L85) |
 | 연속 격리 5건이면 멈춘다 | [SubscriptionRenewalBatch L88–128](src/main/java/sellermap/showcase/config/batch/SubscriptionRenewalBatch.java#L88-L128) | 한 사용자의 예외는 격리. 빌링키 없음과 반복 격리는 서킷에 세지 않는다(L105–112) | [SubscriptionRenewalBatchTest L121](src/test/java/sellermap/showcase/config/batch/SubscriptionRenewalBatchTest.java#L121-L122) |
 | 통계는 조회가 아니라 저장값을 고친다 | [MongoDateWriter L24–26](src/main/java/sellermap/showcase/instagram/repo/MongoDateWriter.java#L24-L26)<br>[DmEventTimeBackfill L20–22](src/main/java/sellermap/showcase/instagram/service/DmEventTimeBackfill.java#L20-L22) | 시간대 없는 KST 값의 저장 시점은 JVM 기본 시간대가 정한다. 9시간 보정값이 KST JVM 저장값과 같다 | [DmDailyStatsTimeZoneTest L69](src/test/java/sellermap/showcase/instagram/repo/DmDailyStatsTimeZoneTest.java#L69-L72) |
-| **5분** 지급은 한 번만 | [IapLedger L82–155](src/main/java/sellermap/showcase/payment/iap/ledger/IapLedger.java#L82-L155) | 잠금 밖에서 정한 소유자의 행을 잠그고 다시 판정해 같을 때만 지급표로 간다(L85–96). 먼저 온 쪽만 GRANTED, 나중 쪽은 ALREADY_GRANTED | [IapLedgerIntegrationTest L106](src/test/java/sellermap/showcase/payment/iap/ledger/IapLedgerIntegrationTest.java#L106-L107) |
+| **5분** 지급은 한 번만 | [IapLedger L93–166](src/main/java/sellermap/showcase/payment/iap/ledger/IapLedger.java#L93-L166) | 잠금 밖에서 정한 소유자의 행을 잠그고 다시 판정해 같을 때만 지급표로 간다(L96–107). 먼저 온 쪽만 GRANTED, 나중 쪽은 ALREADY_GRANTED | [IapLedgerIntegrationTest L106](src/test/java/sellermap/showcase/payment/iap/ledger/IapLedgerIntegrationTest.java#L106-L107) |
 | 스토어 구독 중 웹 구독 차단 | [StoreSubscriptionGuard L91–106](src/main/java/sellermap/showcase/payment/iap/web/StoreSubscriptionGuard.java#L91-L106) | 권한 있음은 활성, 권한이 끝나도 스토어 재시도 중이면 막는다. 종료 시각이 지나면 알림이 없어도 풀린다 | [StoreSubscriptionGuardTest L65](src/test/java/sellermap/showcase/payment/iap/web/StoreSubscriptionGuardTest.java#L65-L68) |
 | 막기 전에 먼저 본다 | [ApiGradeRegistry L139–172](src/main/java/sellermap/showcase/auth/presentation/guard/ApiGradeRegistry.java#L139-L172)<br>[AuthGuardInterceptor L114–130](src/main/java/sellermap/showcase/auth/presentation/guard/AuthGuardInterceptor.java#L114-L130) | 위반은 항상 기록하고 막을지는 그룹별 모드가 정한다. 선언이 없으면 골든 테스트가 깬다 | [EndpointClassificationTest L41](src/test/java/sellermap/showcase/auth/presentation/guard/EndpointClassificationTest.java#L41-L42) |
 
@@ -104,7 +106,7 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 192개 테
 
 ## 3. 어느 쪽이 먼저 와도 지급은 한 번 (출시 전)
 
-`payment.iap.ledger` · `payment.iap.web` · `payment.iap.account`
+`payment.iap` · `payment.iap.apple` · `payment.iap.ledger` · `payment.iap.web` · `payment.iap.account`
 
 앱 출시 전이라 실결제로는 검증하지 못했습니다. 근거는 샌드박스와 아래 통합 · 단위 테스트까지입니다.
 
@@ -117,6 +119,28 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 192개 테
 3. **계보** (`IapLineages`) 권한은 거래가 아니라 구독 계보(Apple originalTransactionId)의 현재 상태가 정합니다. 스토어 상태로 덮을 뿐 기간을 더하지 않고, 먼저 서명된 옛 상태는 무시합니다. 상태 조회에 실패하면 검증된 거래의 만료까지만 임시 권한을 줍니다.
 4. **투영** (`IapEntitlementProjector`) 계보 권한을 웹 구독과 같은 칸에 씁니다. 칸이 웹 정기결제 소유면 덮지 않습니다.
 
+### 앱 구매 검증
+
+`POST /payment/iap/transactions/verify`는 앱이 받은 StoreKit 거래(JWS)를 서버가 확인하는 곳입니다. `IapVerifyService`는 앱이 보낸 값을 그대로 믿지 않고, Apple에 다시 물은 사실만 원장에 넘깁니다. 운영 코드와 같은 순서입니다.
+
+1. **경계 검사.** 파싱하기 전에 원문에서 증빙이 정확히 하나인지, 길이 상한을 넘지 않는지 봅니다. 빈 문자열을 곁들인 "둘 다" 요청이 조용히 한쪽으로 처리되지 않게 합니다. 모르는 키(가격 · userId)는 엄격 파싱이 400으로 거부합니다. 여기까지 Apple 호출은 0번입니다.
+2. **서명 검증.** 무효면 422 `IAP_PROOF_INVALID`로 끝나고 재조회하지 않습니다.
+3. **재조회.** 요청 하나에 시간 예산 하나(`IapCallBudget`)를 열고, 거래 조회와 구독 상태 조회가 그 예산을 나눠 씁니다. 회수 여부는 앱이 보낸 JWS가 아니라 재조회한 거래로 정합니다. Apple이 거래를 아직 모르면 원장을 건드리지 않고 200 `pending`을 줍니다. 다른 거래나 다른 환경을 돌려주면 확정하지 않습니다(500, 재시도 가능). 상태 조회가 실패해도 거래 사실로 진행합니다.
+4. **원장 반영.** `IapLedger.applyApple` → `apply`로 들어갑니다. 요청자는 비교에만 쓰입니다.
+5. **응답.** 커밋된 결과를 `IapResultRenderer` 한 곳에서 응답으로 바꿉니다. 앱은 지급 · 회수가 확정된 결과(`finalization=finish_apple`)에서만 StoreKit 거래를 finish합니다. 귀속하지 못한 거래는 상대의 존재를 드러내지 않도록 `account_mismatch`로만 보입니다.
+
+Apple 호출 동안 DB 트랜잭션을 잡지 않습니다. 호출자 트랜잭션 안에서 부르면 거부합니다. 검증 스위치(`iap.verification.apple.enabled`)는 기본이 꺼짐이고, 꺼져 있거나 Apple 설정이 비어 있으면 503 `IAP_UNAVAILABLE`입니다. 로그에는 JWS · 계정 토큰 · 거래 ID를 남기지 않습니다.
+
+| 결과 | HTTP | 원장 |
+|---|---|---|
+| 증빙 0개 · 2개 · 모양 틀림 · 모르는 키 | 400 `INVALID_REQUEST` | 닿지 않음 |
+| 구매 검증 경로가 없는 store(Google) | 422 `IAP_STORE_NOT_SUPPORTED` | 닿지 않음 |
+| 스위치 꺼짐 · 설정 불완전 | 503 `IAP_UNAVAILABLE` | 닿지 않음 |
+| 서명 무효 | 422 `IAP_PROOF_INVALID` | 닿지 않음 |
+| Apple이 거래를 아직 모름 | 200 `pending` | 닿지 않음 |
+| Apple 일시 장애 · 거절 · 다른 거래 응답 | 500 `IAP_PROVIDER_UNAVAILABLE` | 닿지 않음 |
+| 그 밖 | 200 `granted` · `already_granted` · `revoked` · `rejected` · `account_mismatch` | 반영 |
+
 웹 결제와 같은 구독 칸을 쓰므로, 스토어 구독이 있는 동안 웹 구독이 시작되면 같은 기간을 두 곳에서 청구하게 됩니다. `StoreSubscriptionGuard.webStartBlock`이 웹 경로의 유일한 판정입니다.
 
 - 스토어 구독이 지금 권한을 쥐고 있다(자동갱신을 끈 구독도 만료 전까지 포함) → 막음
@@ -126,6 +150,10 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 192개 테
 
 | 파일 | 역할 |
 |---|---|
+| `IapVerifyService` · `IapController` | 앱 구매 검증. 경계 검사 → 서명 검증 → 예산 안 재조회 → 원장 → 응답 |
+| `AppleVerifiers` · `AppleApiClients` | Apple 서명 검증과 서버 API의 경계. 이 저장소의 기본 빈은 비활성이다 |
+| `AppleLineageMapping` · `AppleTransactionFact` | Apple 구독 상태 → 계보 상태(순수 함수), 재조회한 거래 → 원장 입력 |
+| `IapResultRenderer` | 원장 결과 → 응답. 렌더링은 이 한 곳 |
 | `IapLedger` | 두 경로의 유일한 입구. 귀속 → 잠금 → 재판정 → 지급표 |
 | `IapAttribution` | 귀속 판정(순수 함수). 계정 토큰과 계보 소유자로 정하고, 요청자는 비교만 한다 |
 | `IapPurchaseFact` · `IapLineageState` | 스토어 API로 다시 확인한 거래 사실과 그 계보의 현재 상태 |
@@ -145,13 +173,12 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 192개 테
 | 청구 직전 | 예약 뒤에 스토어 구독이 칸을 가져갔으면 주문을 닫고 청구하지 않는다 | `SubscriptionOrders.claim` |
 | 웹 강등 직후 | 스토어 권한이 남아 있으면 그 권한이 칸을 이어받는다. 기간을 더하지 않는다 | `StoreSubscriptionGuard.afterWebDowngrade` |
 | 웹 확정 직후 | 칸이 다시 웹 소유가 되므로 슬롯을 지운다. 스토어도 권한을 쥐고 있으면 이중 청구 경보를 남긴다 | `StoreSubscriptionGuard.afterWebPosting` |
-
 | 웹 첫 구독 주문 생성 · 재사용 | 스토어 구독이 권한을 쥐었거나 재시도 중이면 시작하지 않는다(409). 결과를 기다리던 첫 주문을 이어갈 때도 다시 확인하고, 막히면 돈이 오갈 수 없었던 주문만 닫는다 | `SubscriptionOrders.first` → `StoreSubscriptionGuard.webStartBlock` |
 | 웹 첫 구독 청구 직전 | 주문을 만든 뒤 스토어 구독이 생겼으면 청구하지 않고 주문을 닫는다(닫은 결과는 남기고 409) | `SubscriptionOrders.claim` |
 
-여기 옮기지 않은 것: App Store Server API · Google Play API 호출, 씨앗(소모성) 상품 · 구독 결제 내역 · 매출 이벤트, Google 교체 구매(linked token) 체인, 스토어 알림 수신(Outbox에 먼저 쓰고 처리 뒤 ack, Google 알림의 Pub/Sub OIDC 토큰 검증), Google 정기 대조. 운영 저장소에 있고, 이 저장소는 그 결과로 만들어진 사실을 판정하는 부분만 담았습니다.
+여기 옮기지 않은 것: Apple 라이브러리로 만든 서명 검증기 · 서버 API 클라이언트 구현(인터페이스와 테스트 대역만 있다), Google 구매 검증(`GoogleVerifyFlow`)과 Google Play API 호출, 구매 의도(intent) 연결과 구매 경로(origin) 구분, 검증 지표 · 운영 알림, 씨앗(소모성) 상품 · 구독 결제 내역 · 매출 이벤트, Google 교체 구매(linked token) 체인, 스토어 알림 수신(Outbox에 먼저 쓰고 처리 뒤 ack, Google 알림의 Pub/Sub OIDC 토큰 검증), Google 정기 대조. 운영 저장소에 있고, 이 저장소는 그 결과로 만들어진 사실을 판정하는 부분만 담았습니다.
 
-테스트: `IapLedgerIntegrationTest`(14, 동시 도착 6건 중 지급 1건, 토큰 귀속 · 격리, 환불 취소, 늦게 온 옛 상태, 임시 권한, 웹 소유 칸 포함), `StoreSubscriptionGuardTest`(12, 만료 알림 누락 · 재시도 기한 경계 포함), `WebStoreBoundaryIntegrationTest`(5, 스토어 구독자 갱신 제외 · 청구 직전 닫기 · 강등 인계 · 보낸 주문 확정 · 없는 주문 닫기), `SubscriptionCheckoutIntegrationTest`(9, 웹 첫 결제 확정과 갱신 연결 · 응답 유실 후 재요청 확정 · 카드 거절 · 스토어 구독 409 · 청구 직전 닫기 · HTTP 403/409).
+테스트: `IapLedgerIntegrationTest`(14, 동시 도착 6건 중 지급 1건, 토큰 귀속 · 격리, 환불 취소, 늦게 온 옛 상태, 임시 권한, 웹 소유 칸 포함), `StoreSubscriptionGuardTest`(12, 만료 알림 누락 · 재시도 기한 경계 포함), `WebStoreBoundaryIntegrationTest`(5, 스토어 구독자 갱신 제외 · 청구 직전 닫기 · 강등 인계 · 보낸 주문 확정 · 없는 주문 닫기), `SubscriptionCheckoutIntegrationTest`(9, 웹 첫 결제 확정과 갱신 연결 · 응답 유실 후 재요청 확정 · 카드 거절 · 스토어 구독 409 · 청구 직전 닫기 · HTTP 403/409), `IapVerifyIntegrationTest`(16, 경계 검사 14종에서 Apple 호출 0 · 서명 무효 · 미조회 pending · 재조회 장애 시 원장 무변경 · 다른 거래 응답 · 재조회로 정하는 회수 · 상태 조회 실패 시 지급 · account_mismatch · 샌드박스 거절 · 호출자 트랜잭션 거부 · 공유 예산 · HTTP 401/200/400), `AppleLineageMappingTest`(4), `IapVerifySwitchTest`(1).
 
 ## 4. 막기 전에 먼저 본다
 
