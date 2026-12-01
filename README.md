@@ -8,7 +8,7 @@
 ./gradlew test
 ```
 
-JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 172개 테스트가 돕니다.
+JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 178개 테스트가 돕니다.
 
 ## 읽는 순서
 
@@ -21,8 +21,8 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 172개 테
 | 같은 만료일은 한 번만 청구 | [SubscriptionOrders L130–151](src/main/java/sellermap/showcase/renewal/SubscriptionOrders.java#L130-L151) | 사용자 행 잠금 안에서 주문 하나(`renewal_{사용자}_{만료일}`)의 청구권을 한 실행에만 준다. 보낸 날에는 다시 보내지 않는다(L141) | [RenewalIdempotencyIntegrationTest L81](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L81-L82) |
 | 연속 격리 5건이면 멈춘다 | [SubscriptionRenewalBatch L83–123](src/main/java/sellermap/showcase/renewal/SubscriptionRenewalBatch.java#L83-L123) | 한 사용자의 예외는 격리. 빌링키 없음과 반복 격리는 서킷에 세지 않는다(L100–107) | [SubscriptionRenewalBatchTest L115](src/test/java/sellermap/showcase/renewal/SubscriptionRenewalBatchTest.java#L115-L116) |
 | 통계는 조회가 아니라 저장값을 고친다 | [MongoDateWriter L24–26](src/main/java/sellermap/showcase/dmstats/MongoDateWriter.java#L24-L26)<br>[DmEventTimeBackfill L20–22](src/main/java/sellermap/showcase/dmstats/DmEventTimeBackfill.java#L20-L22) | 시간대 없는 KST 값의 저장 시점은 JVM 기본 시간대가 정한다. 9시간 보정값이 KST JVM 저장값과 같다 | [DmDailyStatsTimeZoneTest L66](src/test/java/sellermap/showcase/dmstats/DmDailyStatsTimeZoneTest.java#L66-L69) |
-| **5분** 지급은 한 번만 | [IapLedger L43–79](src/main/java/sellermap/showcase/iap/IapLedger.java#L43-L79) | 사용자 행 잠금 뒤 거래 행 상태로 판정. 먼저 온 쪽만 GRANTED, 나중 쪽은 ALREADY_GRANTED | [IapLedgerIntegrationTest L64](src/test/java/sellermap/showcase/iap/IapLedgerIntegrationTest.java#L64-L65) |
-| 스토어 구독 중 웹 구독 차단 | [StoreSubscriptionGuard L24–39](src/main/java/sellermap/showcase/iap/StoreSubscriptionGuard.java#L24-L39) | 권한 있음은 활성, 권한이 끝나도 스토어 재시도 중이면 막는다. 종료 시각이 지나면 알림이 없어도 풀린다 | [StoreSubscriptionGuardTest L65](src/test/java/sellermap/showcase/iap/StoreSubscriptionGuardTest.java#L65-L68) |
+| **5분** 지급은 한 번만 | [IapLedger L80–153](src/main/java/sellermap/showcase/iap/IapLedger.java#L80-L153) | 잠금 밖에서 정한 소유자의 행을 잠그고 다시 판정해 같을 때만 지급표로 간다(L83–94). 먼저 온 쪽만 GRANTED, 나중 쪽은 ALREADY_GRANTED | [IapLedgerIntegrationTest L103](src/test/java/sellermap/showcase/iap/IapLedgerIntegrationTest.java#L103-L104) |
+| 스토어 구독 중 웹 구독 차단 | [StoreSubscriptionGuard L46–61](src/main/java/sellermap/showcase/iap/StoreSubscriptionGuard.java#L46-L61) | 권한 있음은 활성, 권한이 끝나도 스토어 재시도 중이면 막는다. 종료 시각이 지나면 알림이 없어도 풀린다 | [StoreSubscriptionGuardTest L65](src/test/java/sellermap/showcase/iap/StoreSubscriptionGuardTest.java#L65-L68) |
 | 막기 전에 먼저 본다 | [ApiGradeRegistry L139–172](src/main/java/sellermap/showcase/guard/ApiGradeRegistry.java#L139-L172)<br>[AuthGuardInterceptor L114–130](src/main/java/sellermap/showcase/guard/AuthGuardInterceptor.java#L114-L130) | 위반은 항상 기록하고 막을지는 그룹별 모드가 정한다. 선언이 없으면 골든 테스트가 깬다 | [EndpointClassificationTest L41](src/test/java/sellermap/showcase/guard/EndpointClassificationTest.java#L41-L42) |
 
 ## 1. 모르는 실패는 강등하지 않고 격리한다
@@ -89,7 +89,12 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 172개 테
 
 인앱 결제는 앱이 보낸 구매 응답과 스토어가 보낸 서버 알림이 같은 거래를 서로 다른 시점에 들고 옵니다. 순서는 보장되지 않고 둘 다 재전송됩니다.
 
-`IapLedger.apply`는 두 경로가 함께 쓰는 유일한 입구입니다. 사용자 행을 잠그고, 거래 행을 유니크 키로 찾거나 만들고, 그 행의 상태로 판정합니다. 먼저 온 쪽이 `PENDING → GRANTED`로 지급하고, 나중 온 쪽은 `ALREADY_GRANTED`를 받습니다. 다시 온 거래는 구독을 스토어의 현재 만료일로 맞출 뿐 기간을 더하지 않습니다. 환불 · 회수된 거래는 `REVOKED`로 닫습니다.
+`IapLedger.apply`는 두 경로가 함께 쓰는 유일한 입구입니다. 운영 코드와 같은 순서로 네 단계를 거칩니다.
+
+1. **귀속** (`IapAttribution`) 누구의 거래인지는 로그인 계정이 아니라 구매 전에 서버가 발급한 계정 토큰으로 정합니다. 토큰을 모르거나, 탈퇴로 끊겼거나, 계보의 기존 소유자와 다르면 누구에게도 지급하지 않고 격리(`QUARANTINED`)합니다. 앱의 구매 검증 요청자는 비교만 하고, 다르면 `ACCOUNT_MISMATCH`입니다.
+2. **지급표** (`IapLedger.applyTable`) 정한 소유자의 행을 잠근 뒤 다시 판정해, 잠금 밖 판정과 같을 때만 거래 행의 상태로 갑니다. 먼저 온 쪽이 `PENDING → GRANTED`로 지급하고, 나중 온 쪽은 `ALREADY_GRANTED`를 받습니다. 환불은 `REVOKED`, Apple 환불 취소는 지급을 되살립니다.
+3. **계보** (`IapLineages`) 권한은 거래가 아니라 구독 계보(Apple originalTransactionId)의 현재 상태가 정합니다. 스토어 상태로 덮을 뿐 기간을 더하지 않고, 먼저 서명된 옛 상태는 무시합니다. 상태 조회에 실패하면 검증된 거래의 만료까지만 임시 권한을 줍니다.
+4. **투영** (`IapEntitlementProjector`) 계보 권한을 웹 구독과 같은 칸에 씁니다. 칸이 웹 정기결제 소유면 덮지 않습니다.
 
 웹 결제와 같은 구독 칸을 쓰므로, 스토어 구독이 있는 동안 웹 구독이 시작되면 같은 기간을 두 곳에서 청구하게 됩니다. `StoreSubscriptionGuard.webStartBlock`이 웹 경로의 유일한 판정입니다.
 
@@ -100,14 +105,18 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 172개 테
 
 | 파일 | 역할 |
 |---|---|
-| `IapLedger` | 두 경로의 유일한 입구. 먼저 온 쪽만 지급, 회수는 REVOKED |
-| `IapPurchaseFact` | 스토어 API로 다시 확인한 거래 사실. 결제 보류 · 샌드박스 · 모르는 상품을 판정 |
-| `StoreLineage` | 스토어 구독 하나의 요약. 권한 있음과 재시도 중을 시각으로 판정 |
-| `StoreSubscriptionGuard` | 웹 구독 시작을 막는 사유. 웹 코드는 이 판정만 부른다 |
+| `IapLedger` | 두 경로의 유일한 입구. 귀속 → 잠금 → 재판정 → 지급표 |
+| `IapAttribution` | 귀속 판정(순수 함수). 계정 토큰과 계보 소유자로 정하고, 요청자는 비교만 한다 |
+| `IapPurchaseFact` · `IapLineageState` | 스토어 API로 다시 확인한 거래 사실과 그 계보의 현재 상태 |
+| `IapTransaction` | 거래 한 건의 상태(PENDING · QUARANTINED · GRANTED · REVOKED · REJECTED). 소유자는 한 번만 정해진다 |
+| `IapLineage` · `IapLineages` | 구독 계보와 그 동기화. 소유자 고정, 옛 상태 무시, 임시 권한 |
+| `IapLineageValidity` | 권한 있음 · 재시도 중의 단일 정의. 투영과 웹 구독 차단이 같이 쓴다 |
+| `IapEntitlementProjector` · `WebSubscriptionOwnership` | 계보 권한을 웹 구독 칸에 투영. 웹이 소유한 칸은 덮지 않는다 |
+| `StoreSubscriptionGuard` · `StoreLineage` | 웹 구독 시작을 막는 사유. 웹 코드는 이 판정만 부른다 |
 
-여기 옮기지 않은 것: App Store Server API · Google Play API 호출, 스토어 알림 수신(Outbox에 먼저 쓰고 처리 뒤 ack, Google 알림의 Pub/Sub OIDC 토큰 검증), Google 정기 대조. 운영 저장소에 있고, 이 저장소는 그 결과로 만들어진 사실을 판정하는 부분만 담았습니다.
+여기 옮기지 않은 것: App Store Server API · Google Play API 호출, 씨앗(소모성) 상품 · 구독 결제 내역 · 매출 이벤트, Google 교체 구매(linked token) 체인, 스토어 알림 수신(Outbox에 먼저 쓰고 처리 뒤 ack, Google 알림의 Pub/Sub OIDC 토큰 검증), Google 정기 대조. 운영 저장소에 있고, 이 저장소는 그 결과로 만들어진 사실을 판정하는 부분만 담았습니다.
 
-테스트: `IapLedgerIntegrationTest`(8, 동시 도착 6건 중 지급 1건 포함), `StoreSubscriptionGuardTest`(12, 만료 알림 누락 · 재시도 기한 경계 포함).
+테스트: `IapLedgerIntegrationTest`(14, 동시 도착 6건 중 지급 1건, 토큰 귀속 · 격리, 환불 취소, 늦게 온 옛 상태, 임시 권한, 웹 소유 칸 포함), `StoreSubscriptionGuardTest`(12, 만료 알림 누락 · 재시도 기한 경계 포함).
 
 ## 4. 막기 전에 먼저 본다
 

@@ -8,6 +8,8 @@ public enum IapLedgerOutcome {
     PENDING,
     REJECTED,
     REVOKED,
-    /** 다른 사용자에게 귀속된 거래. 상대의 존재를 드러내지 않도록 이유를 덧붙이지 않는다. */
+    /** 누구의 거래인지 정하지 못했다. 거래 행만 남기고 아무에게도 지급하지 않는다. */
+    QUARANTINED,
+    /** 요청자의 거래가 아니다. 상대의 존재를 드러내지 않도록 이유를 덧붙이지 않는다. */
     ACCOUNT_MISMATCH
 }

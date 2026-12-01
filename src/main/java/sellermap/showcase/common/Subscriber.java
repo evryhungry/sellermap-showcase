@@ -57,6 +57,19 @@ public class Subscriber {
         this.billingKey = null;
     }
 
+    /** IAP 권한 투영. 빌링키는 건드리지 않는다. */
+    public void projectStoreEntitlement(LocalDate expiration, boolean autoRenew) {
+        this.plan = Plan.PRO;
+        this.expirationDate = expiration;
+        this.autoRenewalEnabled = autoRenew;
+    }
+
+    /** IAP 권한이 끝났다. 만료일은 남겨 두고 웹 강등과 같은 모양으로 내린다. */
+    public void clearStoreEntitlement() {
+        this.plan = Plan.BASIC;
+        this.autoRenewalEnabled = false;
+    }
+
     /** 다음 갱신을 하지 않는다. 빌링키도 함께 지운다. */
     public void stopAutoRenewal() {
         this.autoRenewalEnabled = false;
