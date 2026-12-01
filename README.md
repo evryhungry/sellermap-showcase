@@ -10,24 +10,43 @@
 
 JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 178개 테스트가 돕니다.
 
+## 패키지 구조
+
+패키지는 운영 저장소와 같은 자리에 두었습니다. 도메인(`payment`, `instagram`, `auth`, `user`) 아래에 계층(`controller` · `service` · `ledger` · `entity` · `repo`)을 둡니다. 아래 경로는 모두 `sellermap.showcase` 기준입니다.
+
+| 패키지 | 담은 것 |
+|---|---|
+| `payment.ledger` | 결제 원장. 주문(`PaymentOrder` · `SubscriptionIntent`), 예약 · 청구권(`SubscriptionOrders`), 반영(`SubscriptionPostings`), 확정(`PaymentFinalizer`) |
+| `payment.service` | 갱신 한 건의 흐름(`SubscriptionRenewalService`), 격리 예외, 결제 대행사 경계(`BillingGateway`) |
+| `payment.util` | 거절 사유 분류(`RenewalDeclineClassifier`) |
+| `payment.entity` · `payment.repo` | 구독 결제 내역 |
+| `payment.iap.ledger` | 인앱결제 원장. 귀속 판정 · 지급표 · 계보 · 웹 구독 칸 투영 |
+| `payment.iap.web` | 웹 구독 시작 차단(`StoreSubscriptionGuard`) |
+| `payment.iap.account` | 구매 전에 발급하는 계정 토큰 |
+| `config.batch` | 정기결제 갱신 배치 |
+| `common.slack` | 배치 요약 알림 |
+| `instagram.document` · `instagram.repo` · `instagram.service` | DM 이벤트, 일별 집계, 시간대 보정 |
+| `auth.presentation.guard` | API 등급 선언 · 인가 가드 |
+| `user` · `design` · `instagram` · `payment` 의 `controller` | 가드를 돌려 보기 위한 예시 컨트롤러 |
+
 ## 읽는 순서
 
 코드를 처음 보신다면 **5분** 표시 세 줄부터 보시면 됩니다. 각 판단의 배경은 아래 절에 있습니다.
 
 | 판단 | 볼 곳 | 여기서 볼 점 | 증명하는 테스트 |
 |---|---|---|---|
-| **5분** 카드 사유가 확정될 때만 강등 | [RenewalDeclineClassifier L95–118](src/main/java/sellermap/showcase/renewal/RenewalDeclineClassifier.java#L95-L118) | 모르는 문구와 빈 값은 false, 곧 격리. 가맹점 사유를 카드 문구보다 먼저 거른다(L107) | [RenewalIdempotencyIntegrationTest L159](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L159-L160) |
-| **5분** 강등은 두 길뿐, 나머지는 격리 | [SubscriptionRenewalService L33–70](src/main/java/sellermap/showcase/renewal/SubscriptionRenewalService.java#L33-L70) | 예약 → 청구권 → 청구 → 거절 처리 → 확정. 청구 응답이 성공이어도 확정은 조회로 한다(L59). 확정되지 않은 실패는 모두 예외(L65) | [RenewalIdempotencyIntegrationTest L117](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L117-L118) |
-| 같은 만료일은 한 번만 청구 | [SubscriptionOrders L130–151](src/main/java/sellermap/showcase/renewal/SubscriptionOrders.java#L130-L151) | 사용자 행 잠금 안에서 주문 하나(`renewal_{사용자}_{만료일}`)의 청구권을 한 실행에만 준다. 보낸 날에는 다시 보내지 않는다(L141) | [RenewalIdempotencyIntegrationTest L81](src/test/java/sellermap/showcase/renewal/RenewalIdempotencyIntegrationTest.java#L81-L82) |
-| 연속 격리 5건이면 멈춘다 | [SubscriptionRenewalBatch L83–123](src/main/java/sellermap/showcase/renewal/SubscriptionRenewalBatch.java#L83-L123) | 한 사용자의 예외는 격리. 빌링키 없음과 반복 격리는 서킷에 세지 않는다(L100–107) | [SubscriptionRenewalBatchTest L115](src/test/java/sellermap/showcase/renewal/SubscriptionRenewalBatchTest.java#L115-L116) |
-| 통계는 조회가 아니라 저장값을 고친다 | [MongoDateWriter L24–26](src/main/java/sellermap/showcase/dmstats/MongoDateWriter.java#L24-L26)<br>[DmEventTimeBackfill L20–22](src/main/java/sellermap/showcase/dmstats/DmEventTimeBackfill.java#L20-L22) | 시간대 없는 KST 값의 저장 시점은 JVM 기본 시간대가 정한다. 9시간 보정값이 KST JVM 저장값과 같다 | [DmDailyStatsTimeZoneTest L66](src/test/java/sellermap/showcase/dmstats/DmDailyStatsTimeZoneTest.java#L66-L69) |
-| **5분** 지급은 한 번만 | [IapLedger L80–153](src/main/java/sellermap/showcase/iap/IapLedger.java#L80-L153) | 잠금 밖에서 정한 소유자의 행을 잠그고 다시 판정해 같을 때만 지급표로 간다(L83–94). 먼저 온 쪽만 GRANTED, 나중 쪽은 ALREADY_GRANTED | [IapLedgerIntegrationTest L103](src/test/java/sellermap/showcase/iap/IapLedgerIntegrationTest.java#L103-L104) |
-| 스토어 구독 중 웹 구독 차단 | [StoreSubscriptionGuard L46–61](src/main/java/sellermap/showcase/iap/StoreSubscriptionGuard.java#L46-L61) | 권한 있음은 활성, 권한이 끝나도 스토어 재시도 중이면 막는다. 종료 시각이 지나면 알림이 없어도 풀린다 | [StoreSubscriptionGuardTest L65](src/test/java/sellermap/showcase/iap/StoreSubscriptionGuardTest.java#L65-L68) |
-| 막기 전에 먼저 본다 | [ApiGradeRegistry L139–172](src/main/java/sellermap/showcase/guard/ApiGradeRegistry.java#L139-L172)<br>[AuthGuardInterceptor L114–130](src/main/java/sellermap/showcase/guard/AuthGuardInterceptor.java#L114-L130) | 위반은 항상 기록하고 막을지는 그룹별 모드가 정한다. 선언이 없으면 골든 테스트가 깬다 | [EndpointClassificationTest L41](src/test/java/sellermap/showcase/guard/EndpointClassificationTest.java#L41-L42) |
+| **5분** 카드 사유가 확정될 때만 강등 | [RenewalDeclineClassifier L95–118](src/main/java/sellermap/showcase/payment/util/RenewalDeclineClassifier.java#L95-L118) | 모르는 문구와 빈 값은 false, 곧 격리. 가맹점 사유를 카드 문구보다 먼저 거른다(L107) | [RenewalIdempotencyIntegrationTest L162](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L162-L163) |
+| **5분** 강등은 두 길뿐, 나머지는 격리 | [SubscriptionRenewalService L37–74](src/main/java/sellermap/showcase/payment/service/SubscriptionRenewalService.java#L37-L74) | 예약 → 청구권 → 청구 → 거절 처리 → 확정. 청구 응답이 성공이어도 확정은 조회로 한다(L63). 확정되지 않은 실패는 모두 예외(L69) | [RenewalIdempotencyIntegrationTest L120](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L120-L121) |
+| 같은 만료일은 한 번만 청구 | [SubscriptionOrders L134–155](src/main/java/sellermap/showcase/payment/ledger/SubscriptionOrders.java#L134-L155) | 사용자 행 잠금 안에서 주문 하나(`renewal_{사용자}_{만료일}`)의 청구권을 한 실행에만 준다. 보낸 날에는 다시 보내지 않는다(L145) | [RenewalIdempotencyIntegrationTest L84](src/test/java/sellermap/showcase/payment/service/RenewalIdempotencyIntegrationTest.java#L84-L85) |
+| 연속 격리 5건이면 멈춘다 | [SubscriptionRenewalBatch L88–128](src/main/java/sellermap/showcase/config/batch/SubscriptionRenewalBatch.java#L88-L128) | 한 사용자의 예외는 격리. 빌링키 없음과 반복 격리는 서킷에 세지 않는다(L105–112) | [SubscriptionRenewalBatchTest L121](src/test/java/sellermap/showcase/config/batch/SubscriptionRenewalBatchTest.java#L121-L122) |
+| 통계는 조회가 아니라 저장값을 고친다 | [MongoDateWriter L24–26](src/main/java/sellermap/showcase/instagram/repo/MongoDateWriter.java#L24-L26)<br>[DmEventTimeBackfill L20–22](src/main/java/sellermap/showcase/instagram/service/DmEventTimeBackfill.java#L20-L22) | 시간대 없는 KST 값의 저장 시점은 JVM 기본 시간대가 정한다. 9시간 보정값이 KST JVM 저장값과 같다 | [DmDailyStatsTimeZoneTest L69](src/test/java/sellermap/showcase/instagram/repo/DmDailyStatsTimeZoneTest.java#L69-L72) |
+| **5분** 지급은 한 번만 | [IapLedger L82–155](src/main/java/sellermap/showcase/payment/iap/ledger/IapLedger.java#L82-L155) | 잠금 밖에서 정한 소유자의 행을 잠그고 다시 판정해 같을 때만 지급표로 간다(L85–96). 먼저 온 쪽만 GRANTED, 나중 쪽은 ALREADY_GRANTED | [IapLedgerIntegrationTest L106](src/test/java/sellermap/showcase/payment/iap/ledger/IapLedgerIntegrationTest.java#L106-L107) |
+| 스토어 구독 중 웹 구독 차단 | [StoreSubscriptionGuard L48–63](src/main/java/sellermap/showcase/payment/iap/web/StoreSubscriptionGuard.java#L48-L63) | 권한 있음은 활성, 권한이 끝나도 스토어 재시도 중이면 막는다. 종료 시각이 지나면 알림이 없어도 풀린다 | [StoreSubscriptionGuardTest L65](src/test/java/sellermap/showcase/payment/iap/web/StoreSubscriptionGuardTest.java#L65-L68) |
+| 막기 전에 먼저 본다 | [ApiGradeRegistry L139–172](src/main/java/sellermap/showcase/auth/presentation/guard/ApiGradeRegistry.java#L139-L172)<br>[AuthGuardInterceptor L114–130](src/main/java/sellermap/showcase/auth/presentation/guard/AuthGuardInterceptor.java#L114-L130) | 위반은 항상 기록하고 막을지는 그룹별 모드가 정한다. 선언이 없으면 골든 테스트가 깬다 | [EndpointClassificationTest L41](src/test/java/sellermap/showcase/auth/presentation/guard/EndpointClassificationTest.java#L41-L42) |
 
 ## 1. 모르는 실패는 강등하지 않고 격리한다
 
-`sellermap.showcase.renewal`
+`payment.ledger` · `payment.service` · `payment.util` · `config.batch`
 
 정기결제 갱신의 처음 정책은 "1회 실패 즉시 강등"이었습니다. 그런데 운영 채널에서 가맹점 설정 오류(`[1208][실시간빌링실패|미등록 가맹점]`)가 카드사 거절과 같은 오류 유형으로 내려오는 것을 확인했습니다. 그대로였다면 설정 하나가 틀린 날 자동갱신 사용자 전원이 강등됩니다.
 
@@ -62,7 +81,7 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 178개 테
 
 ## 2. 통계는 조회가 아니라 저장값을 고친다
 
-`sellermap.showcase.dmstats`
+`instagram.repo` · `instagram.service` · `instagram.document`
 
 셀러 문의로 DM 발송·버튼 클릭 통계가 실제보다 하루 뒤 날짜로 집계되는 것을 확인했습니다. 일별 집계 쿼리는 저장된 시점을 KST 날짜로 바꿔 셉니다. 문제는 쿼리가 아니라 저장값이었습니다.
 
@@ -83,7 +102,7 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 178개 테
 
 ## 3. 어느 쪽이 먼저 와도 지급은 한 번 (출시 전)
 
-`sellermap.showcase.iap`
+`payment.iap.ledger` · `payment.iap.web` · `payment.iap.account`
 
 앱 출시 전이라 실결제로는 검증하지 못했습니다. 근거는 샌드박스와 아래 통합 · 단위 테스트까지입니다.
 
@@ -120,7 +139,7 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 178개 테
 
 ## 4. 막기 전에 먼저 본다
 
-`sellermap.showcase.guard`
+`auth.presentation.guard`
 
 전수 조사에서 요청의 `userId`만 바꾸면 남의 데이터에 닿는 구조(IDOR)를 찾았습니다. 한 번에 막으면 클라이언트가 깨질 수 있어 순서를 나눴습니다.
 
@@ -130,6 +149,6 @@ JDK 17이 필요합니다. 외부 서비스 없이 H2 메모리 DB로 178개 테
 
 `EndpointClassificationTest`는 런타임 핸들러 목록으로 분류표를 생성해 [골든 파일](src/test/resources/golden/endpoint-classification.md)과 비교합니다. 새 엔드포인트가 선언 없이 들어오면 여기서 테스트가 깨집니다.
 
-`sellermap.showcase.sample`의 컨트롤러와 토큰 해석기는 가드를 돌려 보기 위한 예시입니다.
+각 도메인의 `controller` 패키지에 있는 컨트롤러와 `auth.infrastructure`의 토큰 해석기는 가드를 돌려 보기 위한 예시입니다.
 
 테스트: `EndpointClassificationTest`(3), `ApiGradeRegistryAuditTest`(5), `AuthGuardObserveModeTest`(4), `AuthGuardEnforceModeTest`(8).

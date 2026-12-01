@@ -3,7 +3,7 @@ package sellermap.showcase;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.scheduling.annotation.EnableScheduling;
-import sellermap.showcase.dmstats.JvmTimeZone;
+import sellermap.showcase.JvmTimeZone;
 
 @SpringBootApplication
 @EnableScheduling
